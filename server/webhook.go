@@ -173,23 +173,30 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		p.logWarnings(warnings)
 	}
 
-	alreadySentRefresh := make(map[string]bool)
-	p.sendRefreshIfNotAlreadySent(alreadySentRefresh, fromUser)
+	mattermostIDByGitlabUsername := make(map[string]string)
+	p.sendRefreshIfNotAlreadySent(mattermostIDByGitlabUsername, fromUser)
+	dmRecipients := make(map[string]struct{})
 	for _, res := range handlers {
 		p.client.Log.Info("new msg", "message", res.Message, "from", res.From)
 		for _, to := range res.ToUsers {
-			userTo := p.sendRefreshIfNotAlreadySent(alreadySentRefresh, to)
+			userTo := p.sendRefreshIfNotAlreadySent(mattermostIDByGitlabUsername, to)
 			if len(userTo) > 0 && len(res.Message) > 0 {
+				if _, alreadyDMed := dmRecipients[userTo]; alreadyDMed {
+					continue
+				}
 				info, err := p.getGitlabUserInfoByMattermostID(userTo)
 				if err != nil {
 					p.client.Log.Warn("can't get user info to know if user wants to receive notifications", "err", err.Message)
 					continue
 				}
-				if info.Settings.Notifications {
-					if err := p.CreateBotDMPost(userTo, res.Message, "custom_git_review_request"); err != nil {
-						p.client.Log.Warn("can't send dm post", "err", err.Error())
-					}
+				if !info.Settings.Notifications {
+					continue
 				}
+				if err := p.CreateBotDMPost(userTo, res.Message, "custom_git_review_request"); err != nil {
+					p.client.Log.Warn("can't send dm post", "err", err.Error())
+					continue
+				}
+				dmRecipients[userTo] = struct{}{}
 			}
 		}
 		for _, to := range res.ToChannels {
@@ -204,16 +211,21 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		p.sendRefreshIfNotAlreadySent(alreadySentRefresh, res.From)
+		p.sendRefreshIfNotAlreadySent(mattermostIDByGitlabUsername, res.From)
 	}
 }
 
-func (p *Plugin) sendRefreshIfNotAlreadySent(alreadySentRefresh map[string]bool, gitlabUsername string) string {
-	if len(gitlabUsername) == 0 || alreadySentRefresh[gitlabUsername] {
+// sendRefreshIfNotAlreadySent refreshes the user once per webhook and returns
+// their Mattermost user ID on every call, so a refreshed user still gets DMs.
+func (p *Plugin) sendRefreshIfNotAlreadySent(mattermostIDByGitlabUsername map[string]string, gitlabUsername string) string {
+	if len(gitlabUsername) == 0 {
 		return ""
 	}
-	alreadySentRefresh[gitlabUsername] = true
+	if userMattermostID, ok := mattermostIDByGitlabUsername[gitlabUsername]; ok {
+		return userMattermostID
+	}
 	userMattermostID := p.getGitlabToUserIDMapping(gitlabUsername)
+	mattermostIDByGitlabUsername[gitlabUsername] = userMattermostID
 	if len(userMattermostID) > 0 {
 		p.sendRefreshEvent(userMattermostID)
 	}
