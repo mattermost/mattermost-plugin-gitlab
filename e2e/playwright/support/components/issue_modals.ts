@@ -9,7 +9,9 @@ abstract class IssueModal {
     readonly closeButton: Locator;
 
     protected constructor(protected readonly page: Page, title: string) {
-        this.container = page.getByRole('dialog').filter({has: page.getByRole('heading', {name: title, exact: true})});
+        // On Mattermost 11 the modal's root wrapper also has role="dialog", so the title
+        // matches two nested dialogs. The last one in document order is the modal itself.
+        this.container = page.getByRole('dialog').filter({has: page.getByRole('heading', {name: title, exact: true})}).last();
         this.closeButton = this.container.getByRole('button', {name: 'Close'});
     }
 

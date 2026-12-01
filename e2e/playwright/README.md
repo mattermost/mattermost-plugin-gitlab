@@ -21,7 +21,7 @@ The suite needs Node.js 20 or newer. GitLab needs about 4 GB of RAM. The first b
 From the repo root:
 
 ```sh
-make e2e-env-up    # Mattermost 12.0, Postgres, GitLab CE, and a GitLab runner
+make e2e-env-up    # Mattermost 11.11, Postgres, GitLab CE, and a GitLab runner
 make e2e              # build the plugin bundle, install deps, run the suite
 make e2e-env-down  # stop and wipe both servers
 ```
@@ -86,7 +86,7 @@ Specs follow the [Mattermost Playwright guidelines](https://github.com/mattermos
 | `PW_HEADLESS` | `true` |
 | `PW_REGULAR_USER_PASSWORD` | `gitlab-e2e-user`'s password. Required unless `PW_BASE_URL` is `http://mattermost:8065` |
 | `PW_DELETE_OTHER_TEAMS` | unset (only deletes other teams on `http://mattermost:8065`) |
-| `MM_IMAGE` (docker compose) | `mattermost/mattermost-enterprise-edition:12.0` |
+| `MM_IMAGE` (docker compose) | `mattermost/mattermost-enterprise-edition:11.11` (release-1.x plugins bundle React 18 or older, so they cannot run on Mattermost 12) |
 | `GITLAB_IMAGE` (docker compose) | `gitlab/gitlab-ce:18.11.12-ce.0` |
 | `GITLAB_RUNNER_IMAGE` (docker compose) | `gitlab/gitlab-runner:alpine-v18.11.4` |
 | `GITLAB_ROOT_PASSWORD` | `Kv7-Qm4n-Wx2p-L9` |
