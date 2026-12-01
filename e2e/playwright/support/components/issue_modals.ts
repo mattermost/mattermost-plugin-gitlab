@@ -9,7 +9,9 @@ abstract class IssueModal {
     readonly closeButton: Locator;
 
     protected constructor(protected readonly page: Page, title: string) {
-        this.container = page.getByRole('dialog').filter({has: page.getByRole('heading', {name: title, exact: true})});
+        // On Mattermost 11 the modal's root wrapper also has role="dialog", so the title
+        // matches two nested dialogs. The last one in document order is the modal itself.
+        this.container = page.getByRole('dialog').filter({has: page.getByRole('heading', {name: title, exact: true})}).last();
         this.closeButton = this.container.getByRole('button', {name: 'Close'});
     }
 
@@ -28,7 +30,7 @@ abstract class IssueModal {
     // The selectors are react-select inputs whose options render outside the modal.
     protected async select(combobox: Locator, text: string) {
         await combobox.fill(text);
-        await this.page.getByRole('option', {name: new RegExp(escapeRegExp(text))}).click();
+        await menuOption(this.page, new RegExp(escapeRegExp(text))).click();
     }
 }
 
@@ -123,7 +125,7 @@ export class CreateIssueModal extends IssueModal {
         const group = this.attributeGroup(label);
         const combobox = group.getByRole('combobox');
         await combobox.fill(text);
-        const option = this.page.getByRole('option', {name: new RegExp(`^${escapeRegExp(text)}$`)});
+        const option = menuOption(this.page, new RegExp(`^${escapeRegExp(text)}$`));
         await option.hover({position: {x: 5, y: 5}});
         await option.hover({position: {x: 10, y: 8}});
         await combobox.press('Enter');
@@ -164,6 +166,12 @@ export class AttachCommentModal extends IssueModal {
     async attach() {
         await this.attachButton.click();
     }
+}
+
+// release-1.12 ships react-select 5.3.2, which does not give menu options role="option".
+// Match them by the id react-select 5 assigns instead (react-select-<n>-option-<i>).
+function menuOption(page: Page, name: RegExp) {
+    return page.locator('[id^="react-select-"][id*="-option-"]').filter({hasText: name});
 }
 
 function escapeRegExp(text: string) {

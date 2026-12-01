@@ -24,7 +24,7 @@ services:
   mattermost:
     # Must satisfy plugin.json's min_server_version. Only amd64 images are
     # published; on Apple silicon Docker Desktop runs them under emulation.
-    image: ${MM_IMAGE:-mattermost/mattermost-enterprise-edition:12.0}
+    image: ${MM_IMAGE:-mattermost/mattermost-enterprise-edition:11.11}
     platform: linux/amd64
     hostname: mattermost
     depends_on:
