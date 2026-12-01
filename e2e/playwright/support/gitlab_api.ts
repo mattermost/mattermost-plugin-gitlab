@@ -110,6 +110,16 @@ export class GitlabApi {
         });
     }
 
+    // A background job grants a new group member access to the group's projects, so
+    // the member can still get a 404 for the project right after addMember returns.
+    async waitForProjectAccess(projectId: number) {
+        await this.poll(`access to project ${projectId}`, async () => {
+            const response = await this.send('GET', `/projects/${projectId}`);
+            await response.text();
+            return response.ok;
+        });
+    }
+
     async createLabel(projectId: number, name: string) {
         await this.request('POST', `/projects/${projectId}/labels`, {name, color: '#428BCA'});
     }
