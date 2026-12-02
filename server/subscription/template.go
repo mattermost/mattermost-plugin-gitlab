@@ -201,7 +201,7 @@ func TemplateHelp(feature string) string {
 // notifyPopupHelp is the guide shown at the top of the notify editor.
 func notifyPopupHelp() string {
 	return strings.TrimSpace(`
-The job POSTs JSON to the plugin webhook URL. The header X-Gitlab-Token is the plugin Webhook Secret. Leave X-Gitlab-Event unset. A bearer token is ignored.
+The job POSTs JSON to the plugin webhook URL. A Maintainer publishes MATTERMOST_URL and GITLAB_WEBHOOK_SECRET with /gitlab webhook add owner/repo notify. X-Gitlab-Token is that notify token. It is not the plugin Webhook Secret. The Webhook Secret is only for GitLab hook delivery. A notify token is rejected when X-Gitlab-Event is set, so leave that header unset. A bearer token is ignored.
 
 message must match a title on this form exactly, including capitals. Default is posted only when message is Default.
 
