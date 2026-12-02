@@ -75,6 +75,15 @@ func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription
 		exists := false
 		for index, s := range repoSubs {
 			if s.ChannelID == sub.ChannelID {
+				if len(sub.FeatureTemplates) == 0 {
+					sub.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, sub.Features)
+				}
+				if len(sub.NotifyMessages) == 0 && sub.HasFeature(subscription.TemplateNotify) {
+					sub.NotifyMessages = s.NotifyMessages
+				}
+				if !sub.HasFeature(subscription.TemplateNotify) {
+					sub.NotifyMessages = nil
+				}
 				repoSubs[index] = sub
 				exists = true
 				break

@@ -62,6 +62,22 @@ export type SideBarData = {
     rhsState: string;
 }
 
+export type JobMessageDraft = {
+    title: string;
+    template: string;
+}
+
+export type MessageTemplateModalData = {
+    visible: boolean;
+    channelId: string;
+    path: string;
+    feature: string;
+    template: string;
+    help: string;
+    messages: string;
+    defaultTemplate: string;
+}
+
 export type CreateIssueModalData = {
     postId?: string;
     title?: string;

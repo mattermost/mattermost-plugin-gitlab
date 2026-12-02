@@ -43,6 +43,7 @@ const (
 	WsEventDisconnect             = "gitlab_disconnect"
 	WsEventRefresh                = "gitlab_refresh"
 	wsEventCreateIssue            = "create_issue"
+	wsEventMessageTemplate        = "message_template"
 	SettingNotifications          = "notifications"
 	SettingReminders              = "reminders"
 	SettingOn                     = "on"

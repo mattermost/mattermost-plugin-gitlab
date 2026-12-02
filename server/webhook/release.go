@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/xanzy/go-gitlab"
+
+	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
 func (w *webhook) HandleRelease(ctx context.Context, event *gitlab.ReleaseEvent) ([]*HandleWebhook, error) {
@@ -47,29 +49,20 @@ func (w *webhook) handleChannelRelease(ctx context.Context, event *gitlab.Releas
 		message += fmt.Sprintf("**Release**: %s\n", event.Name)
 	}
 
-	toChannels := make([]string, 0)
 	subs := w.gitlabRetreiver.GetSubscribedChannelsForProject(
 		ctx, namespaceMetadata.Namespace,
 		namespaceMetadata.Project,
 		project.VisibilityLevel == PublicVisibilityLevel,
 		false,
 	)
-	for _, sub := range subs {
-		if !sub.Releases() {
-			continue
-		}
-
-		toChannels = append(toChannels, sub.ChannelID)
+	values := map[string]string{
+		"name":        event.Name,
+		"tag":         event.Tag,
+		"action":      event.Action,
+		"url":         event.URL,
+		"project":     fullNamespacePath,
+		"project_url": event.Project.WebURL,
+		"icon":        releaseIcon(event.Action),
 	}
-
-	if len(toChannels) > 0 {
-		res = append(res, &HandleWebhook{
-			From:       "",
-			Message:    message,
-			ToUsers:    []string{},
-			ToChannels: toChannels,
-		})
-	}
-
-	return res, nil
+	return messagesForSubs(subs, (*subscription.Subscription).Releases, subscription.TemplateReleases, message, values, ""), nil
 }

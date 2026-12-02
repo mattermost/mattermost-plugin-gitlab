@@ -128,6 +128,40 @@ func TestSubscribe(t *testing.T) {
 	}
 }
 
+func TestAddSubscriptionPreservesNotifyMessages(t *testing.T) {
+	initial := &Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			"namespace/project": {{
+				ChannelID:  "channelID",
+				CreatorID:  "user_id",
+				Features:   "notify",
+				Repository: "namespace/project",
+				NotifyMessages: []subscription.JobMessage{{
+					Title:    "Coverage Report",
+					Template: "### Coverage {{coverage}}",
+				}},
+			}},
+		},
+	}
+	initialJSON, err := json.Marshal(initial)
+	require.NoError(t, err)
+
+	m := &plugintest.API{}
+	m.On("KVGet", SubscriptionsKey).Return(initialJSON, nil).Once()
+	m.On("KVSetWithOptions", SubscriptionsKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+
+	p := &Plugin{configuration: &configuration{}}
+	p.SetAPI(m)
+	p.client = pluginapi.NewClient(m, p.Driver)
+
+	updated, err := p.Subscribe(&gitlab.UserInfo{UserID: "user_id"}, "namespace", "project", "channelID", "jobs,notify")
+	require.NoError(t, err)
+	require.Len(t, updated.Repositories["namespace/project"], 1)
+	assert.Equal(t, "jobs,notify", updated.Repositories["namespace/project"][0].Features)
+	require.Len(t, updated.Repositories["namespace/project"][0].NotifyMessages, 1)
+	assert.Equal(t, "Coverage Report", updated.Repositories["namespace/project"][0].NotifyMessages[0].Title)
+}
+
 func TestUnsubscribe(t *testing.T) {
 	testCases := []struct {
 		name                         string

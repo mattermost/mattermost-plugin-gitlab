@@ -63,6 +63,9 @@ func (p *Plugin) initializeAPI() {
 	apiRouter.Use(p.checkConfigured)
 
 	p.router.HandleFunc("/webhook", p.handleWebhook).Methods(http.MethodPost)
+	p.router.HandleFunc("/api/v1/autocomplete/webhook-add/notify", p.autocompleteWebhookAddNotify).Methods(http.MethodGet)
+	p.router.HandleFunc("/api/v1/autocomplete/webhook-add/protected", p.autocompleteWebhookAddProtected).Methods(http.MethodGet)
+	p.router.HandleFunc("/api/v1/autocomplete/webhook-add/events", p.autocompleteWebhookAddEvents).Methods(http.MethodGet)
 
 	oauthRouter.HandleFunc("/connect", p.checkAuth(p.attachContext(p.connectUserToGitlab), ResponseTypePlain)).Methods(http.MethodGet)
 	oauthRouter.HandleFunc("/complete", p.checkAuth(p.attachContext(p.completeConnectUserToGitlab), ResponseTypePlain)).Methods(http.MethodGet)
@@ -72,6 +75,7 @@ func (p *Plugin) initializeAPI() {
 	apiRouter.HandleFunc("/user", p.checkAuth(p.attachContext(p.getGitlabUser), ResponseTypeJSON)).Methods(http.MethodPost)
 	apiRouter.HandleFunc("/todo", p.checkAuth(p.attachUserContext(p.postToDo), ResponseTypeJSON)).Methods(http.MethodPost)
 	apiRouter.HandleFunc("/issue", p.checkAuth(p.attachUserContext(p.createIssue), ResponseTypePlain)).Methods(http.MethodPost)
+	apiRouter.HandleFunc("/subscription/message", p.checkAuth(p.attachUserContext(p.saveMessageTemplate), ResponseTypeJSON)).Methods(http.MethodPost)
 	apiRouter.HandleFunc("/attachcommenttoissue", p.checkAuth(p.attachUserContext(p.attachCommentToIssue), ResponseTypePlain)).Methods(http.MethodPost)
 	apiRouter.HandleFunc("/projects", p.checkAuth(p.attachUserContext(p.getYourProjects), ResponseTypePlain)).Methods(http.MethodGet)
 	apiRouter.HandleFunc("/labels", p.checkAuth(p.attachUserContext(p.getLabels), ResponseTypePlain)).Methods(http.MethodGet)

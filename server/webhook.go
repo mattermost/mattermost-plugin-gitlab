@@ -77,14 +77,25 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	config := p.getConfiguration()
 
 	signature := r.Header.Get("X-Gitlab-Token")
-	if subtle.ConstantTimeCompare([]byte(config.WebhookSecret), []byte(signature)) != 1 {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookRequestBodySize))
+	if err != nil {
+		http.Error(w, "Bad request body", requestBodyErrorStatus(err))
+		return
+	}
+
+	webhookAuthed := subtle.ConstantTimeCompare([]byte(config.WebhookSecret), []byte(signature)) == 1
+	if !webhookAuthed {
+		// A notify token is not the hook secret. It can post a CI report for its own group or project, and nothing else.
+		if r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) && p.notifyTokenAllows(signature, body) {
+			p.handleCINotify(w, body)
+			return
+		}
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
 		return
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookRequestBodySize))
-	if err != nil {
-		http.Error(w, "Bad request body", requestBodyErrorStatus(err))
+	if r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) {
+		p.handleCINotify(w, body)
 		return
 	}
 

@@ -53,6 +53,10 @@ type Gitlab interface {
 	GetGroupHooks(ctx context.Context, user *UserInfo, token *oauth2.Token, owner string) ([]*WebhookInfo, error)
 	NewProjectHook(ctx context.Context, user *UserInfo, token *oauth2.Token, projectID any, projectHookOptions *AddWebhookOptions) (*WebhookInfo, error)
 	NewGroupHook(ctx context.Context, user *UserInfo, token *oauth2.Token, groupName string, groupHookOptions *AddWebhookOptions) (*WebhookInfo, error)
+	// UpsertGroupCIVariable creates or updates one group CI/CD variable. Child projects inherit it.
+	UpsertGroupCIVariable(ctx context.Context, user *UserInfo, token *oauth2.Token, group string, variable CIVariable) error
+	// UpsertProjectCIVariable creates or updates one project CI/CD variable.
+	UpsertProjectCIVariable(ctx context.Context, user *UserInfo, token *oauth2.Token, project string, variable CIVariable) error
 	TriggerProjectPipeline(userInfo *UserInfo, token *oauth2.Token, projectID string, ref string) (*PipelineInfo, error)
 	// ResolveNamespaceAndProject accepts full path to User, Group or namespaced Project and returns corresponding
 	// namespace, project name, and whether the resolved entity is a personal user namespace.
