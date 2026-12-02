@@ -20,13 +20,15 @@ export async function createSandbox(access: AccessLevel | 'none' = 'owner'): Pro
     const root = new GitlabApi(credentials);
     const group = await root.createGroup(uniquePath('e2e'));
     const project = await root.createProject(group.id, 'repo');
+    const user = GitlabApi.asConnectedUser(credentials);
     if (access !== 'none') {
         await root.addMember(group.id, credentials.e2e_user_id, access);
+        await user.waitForProjectAccess(project.id);
     }
     return {
         credentials,
         root,
-        user: GitlabApi.asConnectedUser(credentials),
+        user,
         group,
         project,
         path: project.path_with_namespace,
