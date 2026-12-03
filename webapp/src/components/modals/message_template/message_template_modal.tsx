@@ -89,7 +89,7 @@ const MessageTemplateModal = () => {
         setError('');
         const payloadMessages = multi ? withDefaultFirst(messages, modal.defaultTemplate) : [];
         if (multi && !changeDefault && payloadMessages[0]) {
-            payloadMessages[0] = {title: defaultTitle, template: modal.defaultTemplate};
+            payloadMessages[0] = {...payloadMessages[0], title: defaultTitle, template: modal.defaultTemplate};
         }
         const result = await saveMessageTemplate({
             channel_id: modal.channelId,

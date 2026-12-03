@@ -6,10 +6,13 @@ package gitlab
 import (
 	"context"
 
+	"github.com/hashicorp/go-retryablehttp"
 	"github.com/pkg/errors"
 	internGitlab "github.com/xanzy/go-gitlab"
 	"golang.org/x/oauth2"
 )
+
+const ciVariableEnvironmentScope = "*"
 
 // CIVariable is one GitLab CI/CD variable. Masked values must be a single
 // line of letters, digits, and a small set of symbols. A URL is left unmasked.
@@ -30,7 +33,7 @@ func (g *gitlab) UpsertGroupCIVariable(ctx context.Context, _ *UserInfo, token *
 	}
 	return upsertCIVariable(
 		func() (*internGitlab.Response, error) {
-			_, resp, err := client.GroupVariables.GetVariable(group, variable.Key, internGitlab.WithContext(ctx))
+			_, resp, err := client.GroupVariables.GetVariable(group, variable.Key, internGitlab.WithContext(ctx), withWildcardEnvironmentScope)
 			return resp, err
 		},
 		func() (*internGitlab.Response, error) {
@@ -38,7 +41,7 @@ func (g *gitlab) UpsertGroupCIVariable(ctx context.Context, _ *UserInfo, token *
 			return resp, err
 		},
 		func() (*internGitlab.Response, error) {
-			_, resp, err := client.GroupVariables.UpdateVariable(group, variable.Key, groupVariableUpdate(variable), internGitlab.WithContext(ctx))
+			_, resp, err := client.GroupVariables.UpdateVariable(group, variable.Key, groupVariableUpdate(variable), internGitlab.WithContext(ctx), withWildcardEnvironmentScope)
 			return resp, err
 		},
 	)
@@ -51,7 +54,9 @@ func (g *gitlab) UpsertProjectCIVariable(ctx context.Context, _ *UserInfo, token
 	}
 	return upsertCIVariable(
 		func() (*internGitlab.Response, error) {
-			_, resp, err := client.ProjectVariables.GetVariable(project, variable.Key, nil, internGitlab.WithContext(ctx))
+			_, resp, err := client.ProjectVariables.GetVariable(project, variable.Key, &internGitlab.GetProjectVariableOptions{
+				Filter: wildcardVariableFilter(),
+			}, internGitlab.WithContext(ctx))
 			return resp, err
 		},
 		func() (*internGitlab.Response, error) {
@@ -88,7 +93,7 @@ func finishCIVariableWrite(resp *internGitlab.Response, err error) error {
 }
 
 func groupVariableCreate(variable CIVariable) *internGitlab.CreateGroupVariableOptions {
-	env := "*"
+	env := ciVariableEnvironmentScope
 	variableType := internGitlab.EnvVariableType
 	return &internGitlab.CreateGroupVariableOptions{
 		Key:              &variable.Key,
@@ -102,8 +107,21 @@ func groupVariableCreate(variable CIVariable) *internGitlab.CreateGroupVariableO
 	}
 }
 
+func wildcardVariableFilter() *internGitlab.VariableFilter {
+	return &internGitlab.VariableFilter{EnvironmentScope: ciVariableEnvironmentScope}
+}
+
+// withWildcardEnvironmentScope selects the * variable. Group get and update in
+// this go-gitlab version have no filter field, so the query is added directly.
+func withWildcardEnvironmentScope(req *retryablehttp.Request) error {
+	query := req.URL.Query()
+	query.Set("filter[environment_scope]", ciVariableEnvironmentScope)
+	req.URL.RawQuery = query.Encode()
+	return nil
+}
+
 func groupVariableUpdate(variable CIVariable) *internGitlab.UpdateGroupVariableOptions {
-	env := "*"
+	env := ciVariableEnvironmentScope
 	variableType := internGitlab.EnvVariableType
 	return &internGitlab.UpdateGroupVariableOptions{
 		Value:            &variable.Value,
@@ -117,7 +135,7 @@ func groupVariableUpdate(variable CIVariable) *internGitlab.UpdateGroupVariableO
 }
 
 func projectVariableCreate(variable CIVariable) *internGitlab.CreateProjectVariableOptions {
-	env := "*"
+	env := ciVariableEnvironmentScope
 	variableType := internGitlab.EnvVariableType
 	return &internGitlab.CreateProjectVariableOptions{
 		Key:              &variable.Key,
@@ -132,12 +150,13 @@ func projectVariableCreate(variable CIVariable) *internGitlab.CreateProjectVaria
 }
 
 func projectVariableUpdate(variable CIVariable) *internGitlab.UpdateProjectVariableOptions {
-	env := "*"
+	env := ciVariableEnvironmentScope
 	variableType := internGitlab.EnvVariableType
 	return &internGitlab.UpdateProjectVariableOptions{
 		Value:            &variable.Value,
 		Description:      &variable.Description,
 		EnvironmentScope: &env,
+		Filter:           wildcardVariableFilter(),
 		Masked:           &variable.Masked,
 		Protected:        &variable.Protected,
 		Raw:              boolPtr(true),

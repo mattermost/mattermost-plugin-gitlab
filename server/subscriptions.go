@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/pkg/errors"
 
@@ -15,6 +16,9 @@ import (
 const (
 	SubscriptionsKey = "subscriptions"
 )
+
+// errNoSubscriptionChange tells the atomic writer to leave the record alone.
+var errNoSubscriptionChange = errors.New("subscription unchanged")
 
 type Subscriptions struct {
 	Repositories map[string][]*subscription.Subscription
@@ -63,40 +67,37 @@ func filterSubscriptionsByChannel(subs *Subscriptions, channelID string) []*subs
 }
 
 func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription) (*Subscriptions, error) {
-	subs, err := p.GetSubscriptions()
-	if err != nil {
-		return nil, err
-	}
+	return p.updateSubscriptions(func(subs *Subscriptions) error {
+		repoSubs := subs.Repositories[fullPath]
+		if repoSubs == nil {
+			repoSubs = []*subscription.Subscription{sub}
+		} else {
+			exists := false
+			for index, s := range repoSubs {
+				if s.ChannelID == sub.ChannelID {
+					if len(sub.FeatureTemplates) == 0 {
+						sub.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, sub.Features)
+					}
+					if len(sub.NotifyMessages) == 0 && sub.HasFeature(subscription.TemplateNotify) {
+						sub.NotifyMessages = s.NotifyMessages
+					}
+					if !sub.HasFeature(subscription.TemplateNotify) {
+						sub.NotifyMessages = nil
+					}
+					repoSubs[index] = sub
+					exists = true
+					break
+				}
+			}
 
-	repoSubs := subs.Repositories[fullPath]
-	if repoSubs == nil {
-		repoSubs = []*subscription.Subscription{sub}
-	} else {
-		exists := false
-		for index, s := range repoSubs {
-			if s.ChannelID == sub.ChannelID {
-				if len(sub.FeatureTemplates) == 0 {
-					sub.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, sub.Features)
-				}
-				if len(sub.NotifyMessages) == 0 && sub.HasFeature(subscription.TemplateNotify) {
-					sub.NotifyMessages = s.NotifyMessages
-				}
-				if !sub.HasFeature(subscription.TemplateNotify) {
-					sub.NotifyMessages = nil
-				}
-				repoSubs[index] = sub
-				exists = true
-				break
+			if !exists {
+				repoSubs = append(repoSubs, sub)
 			}
 		}
 
-		if !exists {
-			repoSubs = append(repoSubs, sub)
-		}
-	}
-
-	subs.Repositories[fullPath] = repoSubs
-	return subs, p.StoreSubscriptions(subs)
+		subs.Repositories[fullPath] = repoSubs
+		return nil
+	})
 }
 
 func (p *Plugin) GetSubscriptions() (*Subscriptions, error) {
@@ -115,11 +116,42 @@ func (p *Plugin) GetSubscriptions() (*Subscriptions, error) {
 	return subscriptions, nil
 }
 
-func (p *Plugin) StoreSubscriptions(s *Subscriptions) error {
-	if _, err := p.client.KV.Set(SubscriptionsKey, s); err != nil {
+func subscriptionsFromKV(raw []byte) (*Subscriptions, error) {
+	subs := &Subscriptions{Repositories: map[string][]*subscription.Subscription{}}
+	if len(raw) == 0 {
+		return subs, nil
+	}
+	if err := json.Unmarshal(raw, &subs); err != nil {
+		return nil, err
+	}
+	if subs == nil {
+		return &Subscriptions{Repositories: map[string][]*subscription.Subscription{}}, nil
+	}
+	if subs.Repositories == nil {
+		subs.Repositories = map[string][]*subscription.Subscription{}
+	}
+	return subs, nil
+}
+
+// updateSubscriptions applies one change to the latest subscriptions record.
+// A plain read then KV.Set drops a save that lands between the read and the write.
+func (p *Plugin) updateSubscriptions(mutate func(*Subscriptions) error) (*Subscriptions, error) {
+	var updated *Subscriptions
+	err := p.client.KV.SetAtomicWithRetries(SubscriptionsKey, func(oldValue []byte) (any, error) {
+		subs, decodeErr := subscriptionsFromKV(oldValue)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		updated = subs
+		if mutateErr := mutate(subs); mutateErr != nil {
+			return nil, mutateErr
+		}
+		return subs, nil
+	})
+	if err != nil && !errors.Is(err, errNoSubscriptionChange) {
 		p.client.Log.Warn("can't set subscriptions in kvstore", "err", err.Error())
 	}
-	return nil
+	return updated, err
 }
 
 func (p *Plugin) GetSubscribedChannelsForProject(
@@ -171,41 +203,44 @@ func (p *Plugin) Unsubscribe(channelID string, fullPath string) (bool, *Subscrip
 		return false, nil, errors.New("invalid repository")
 	}
 
-	subs, err := p.GetSubscriptions()
-	if err != nil {
-		return false, nil, err
-	}
+	removed := false
+	subs, err := p.updateSubscriptions(func(current *Subscriptions) error {
+		removed = false
+		// We don't know whether fullPath is a namespace or project, so we have to check both cases.
+		for _, path := range []string{fullPath, fullPath + "/"} {
+			pathSubs := current.Repositories[path]
+			if pathSubs == nil {
+				continue
+			}
 
-	var removed bool
+			pathRemoved := false
+			for index, sub := range pathSubs {
+				if sub.ChannelID == channelID {
+					pathSubs = append(pathSubs[:index], pathSubs[index+1:]...)
+					pathRemoved = true
+					break
+				}
+			}
 
-	// We don't know whether fullPath is a namespace or project, so we have to check both cases
-	for _, path := range []string{fullPath, fullPath + "/"} {
-		pathSubs := subs.Repositories[path]
-		if pathSubs == nil {
-			continue
-		}
-
-		pathRemoved := false
-		for index, sub := range pathSubs {
-			if sub.ChannelID == channelID {
-				pathSubs = append(pathSubs[:index], pathSubs[index+1:]...)
-				pathRemoved = true
-				break
+			if pathRemoved {
+				if len(pathSubs) > 0 {
+					current.Repositories[path] = pathSubs
+				} else {
+					delete(current.Repositories, path)
+				}
+				removed = true
 			}
 		}
-
-		if pathRemoved {
-			if len(pathSubs) > 0 {
-				subs.Repositories[path] = pathSubs
-			} else {
-				delete(subs.Repositories, path)
-			}
-			removed = true
+		if !removed {
+			return errNoSubscriptionChange
 		}
-	}
-
-	if !removed {
+		return nil
+	})
+	if errors.Is(err, errNoSubscriptionChange) {
 		return false, subs, nil
 	}
-	return true, subs, p.StoreSubscriptions(subs)
+	if err != nil {
+		return false, subs, err
+	}
+	return true, subs, nil
 }

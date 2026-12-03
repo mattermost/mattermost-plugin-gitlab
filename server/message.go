@@ -103,60 +103,48 @@ func (p *Plugin) openMessageTemplateModal(userID, channelID, path, feature, temp
 }
 
 func (p *Plugin) storeSubscriptionTemplate(channelID, repository, feature, template string, clear bool) error {
-	subs, err := p.GetSubscriptions()
-	if err != nil {
-		return err
-	}
-	var updated *subscription.Subscription
-	for _, sub := range subs.Repositories[repository] {
-		if sub.ChannelID != channelID {
-			continue
+	_, err := p.updateSubscriptions(func(subs *Subscriptions) error {
+		for _, sub := range subs.Repositories[repository] {
+			if sub.ChannelID != channelID {
+				continue
+			}
+			if sub.FeatureTemplates == nil {
+				sub.FeatureTemplates = map[string]string{}
+			}
+			if clear {
+				delete(sub.FeatureTemplates, feature)
+			} else {
+				sub.FeatureTemplates[feature] = template
+			}
+			if len(sub.FeatureTemplates) == 0 {
+				sub.FeatureTemplates = nil
+			}
+			return nil
 		}
-		if sub.FeatureTemplates == nil {
-			sub.FeatureTemplates = map[string]string{}
-		}
-		if clear {
-			delete(sub.FeatureTemplates, feature)
-		} else {
-			sub.FeatureTemplates[feature] = template
-		}
-		if len(sub.FeatureTemplates) == 0 {
-			sub.FeatureTemplates = nil
-		}
-		updated = sub
-		break
-	}
-	if updated == nil {
 		return errors.New("subscription not found")
-	}
-	if saved, setErr := p.client.KV.Set(SubscriptionsKey, subs); setErr != nil || !saved {
+	})
+	if err != nil {
 		return errors.New("failed to store template")
 	}
 	return nil
 }
 
 func (p *Plugin) storeNotifyMessages(channelID, repository string, messages []subscription.JobMessage, clear bool) error {
-	subs, err := p.GetSubscriptions()
-	if err != nil {
-		return err
-	}
-	var updated *subscription.Subscription
-	for _, sub := range subs.Repositories[repository] {
-		if sub.ChannelID != channelID {
-			continue
+	_, err := p.updateSubscriptions(func(subs *Subscriptions) error {
+		for _, sub := range subs.Repositories[repository] {
+			if sub.ChannelID != channelID {
+				continue
+			}
+			if clear {
+				sub.NotifyMessages = nil
+			} else {
+				sub.NotifyMessages = messages
+			}
+			return nil
 		}
-		if clear {
-			sub.NotifyMessages = nil
-		} else {
-			sub.NotifyMessages = messages
-		}
-		updated = sub
-		break
-	}
-	if updated == nil {
 		return errors.New("subscription not found")
-	}
-	if saved, setErr := p.client.KV.Set(SubscriptionsKey, subs); setErr != nil || !saved {
+	})
+	if err != nil {
 		return errors.New("failed to store template")
 	}
 	return nil
