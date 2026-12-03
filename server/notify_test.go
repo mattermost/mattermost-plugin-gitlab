@@ -227,6 +227,94 @@ func stubBotCanPost(api *plugintest.API, channelID string) {
 	api.On("HasPermissionToChannel", "bot-id", channelID, model.PermissionCreatePost).Return(true, nil)
 }
 
+func TestGroupNotifyTokenPostsToTheGroupSubscriptionOnly(t *testing.T) {
+	const token = "grouptoken"
+	groupChannel := "group-channel"
+	childChannel := "child-channel"
+	subs, err := json.Marshal(&Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			"group": {{
+				ChannelID:  groupChannel,
+				CreatorID:  "user",
+				Features:   "notify",
+				Repository: "group",
+			}},
+			"group/sensitive": {{
+				ChannelID:  childChannel,
+				CreatorID:  "user",
+				Features:   "notify",
+				Repository: "group/sensitive",
+			}},
+		},
+	})
+	require.NoError(t, err)
+	scopeRecord, err := json.Marshal(notifyScopeRecord{Token: token, Scope: "group"})
+	require.NoError(t, err)
+
+	api := &plugintest.API{}
+	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group"`), nil)
+	api.On("KVGet", notifyScopePrefix+hashNotifyKey("group")).Return(scopeRecord, nil)
+	api.On("KVGet", SubscriptionsKey).Return(subs, nil)
+	api.On("KVGet", mock.Anything).Return(nil, nil)
+	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
+	stubBotCanPost(api, groupChannel)
+	var channels []string
+	api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+		channels = append(channels, args.Get(0).(*model.Post).ChannelId)
+	}).Return(&model.Post{}, nil)
+	api.On("LogAuditRec", mock.Anything).Return()
+
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}, BotUserID: "bot-id"}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/sensitive","text":"from a sibling"}`))
+	req.Header.Set("X-Gitlab-Token", token)
+	rec := httptest.NewRecorder()
+	p.handleWebhook(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []string{groupChannel}, channels)
+}
+
+func TestStoreNotifyMessagesRejectsSubscriptionWithoutNotify(t *testing.T) {
+	initial, err := json.Marshal(&Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			"group/proj": {{
+				ChannelID:  "channel",
+				Features:   "jobs",
+				Repository: "group/proj",
+			}},
+		},
+	})
+	require.NoError(t, err)
+	api := &plugintest.API{}
+	api.On("KVGet", SubscriptionsKey).Return(initial, nil)
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return()
+	p := &Plugin{}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	err = p.storeNotifyMessages("channel", "group/proj", []subscription.JobMessage{{
+		Title:    "Coverage Report",
+		Template: "{{coverage}}",
+	}}, false)
+	require.Error(t, err)
+}
+
+func TestNotifyScopeStillUsedIsExact(t *testing.T) {
+	subs := &Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			"group/proj": {{
+				Features:   "notify",
+				Repository: "group/proj",
+			}},
+		},
+	}
+	assert.False(t, notifyScopeStillUsed(subs, "group"))
+	assert.True(t, notifyScopeStillUsed(subs, "group/proj"))
+}
+
 func TestHandleWebhookCINotifyRejectsBearerWithoutWebhookSecret(t *testing.T) {
 	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}}
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"hi"}`))

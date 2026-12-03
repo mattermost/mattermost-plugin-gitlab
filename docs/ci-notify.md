@@ -172,7 +172,7 @@ total: 84.2%
 
 The pipeline writes the file in one job and posts it in the next. Do not put `-k` on this curl.
 
-A Maintainer publishes the variables with `/gitlab notify add`. With no extra word, they are limited to protected branches and tags and no hook is created. `all-branches` publishes them for every branch. `/gitlab webhook add group/proj PipelineEvents` creates the pipeline hook and does not publish the variables. Run `notify add` on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running `notify add` again replaces the token.
+A Maintainer publishes the variables with `/gitlab notify add`. With no extra word, they are limited to protected branches and tags and no hook is created. `all-branches` publishes them for every branch. `/gitlab webhook add group/proj PipelineEvents` creates the pipeline hook and does not publish the variables. Run `notify add` on a group and child projects inherit the variables. A group token posts to channels subscribed to the group. A channel subscribed to one child project needs `notify add` on that project. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running `notify add` again replaces the token.
 
 ```text
 /gitlab notify add group/proj

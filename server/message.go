@@ -135,6 +135,9 @@ func (p *Plugin) storeNotifyMessages(channelID, repository string, messages []su
 			if sub.ChannelID != channelID {
 				continue
 			}
+			if !clear && !sub.HasFeature(subscription.TemplateNotify) {
+				return errors.New("subscription does not include notify")
+			}
 			if clear {
 				sub.NotifyMessages = nil
 			} else {

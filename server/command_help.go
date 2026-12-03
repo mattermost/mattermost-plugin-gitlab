@@ -265,7 +265,7 @@ Both variables are limited to protected branches and tags. ` + "`all-branches`" 
 /gitlab notify add top-level-group all-branches
 ` + "```" + `
 
-A group path is inherited by projects and subgroups unless inheritance is turned off. A project path writes that project only. Running the command again replaces the token. The previous token stops working.
+A group path is inherited by projects and subgroups unless inheritance is turned off. Posts that use the group token go to channels subscribed to the group. They do not go to a channel subscribed only to a child project. Run ` + "`notify add`" + ` on that project when its own channel should receive the report. A project path writes that project only, and those variables override the group ones. Running the command again replaces the token. The previous token stops working.
 
 ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is a notify token for that path. It is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. The job posts to ` + "`MATTERMOST_URL`" + ` with ` + "`X-Gitlab-Token`" + ` set to the notify token and with no ` + "`X-Gitlab-Event`" + ` header.
 

@@ -95,9 +95,9 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !webhookAuthed {
-		// A notify token is not the hook secret. It can post a CI report for its own group or project, and nothing else.
-		if r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) && p.notifyTokenAllows(signature, body) {
-			p.handleCINotify(w, body)
+		// A notify token is not the hook secret. It can post a CI report for its own path, and nothing else.
+		if scope, ok := p.notifyTokenScope(signature, body); ok && r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) {
+			p.handleCINotify(w, body, scope)
 			return
 		}
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
@@ -105,7 +105,7 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) {
-		p.handleCINotify(w, body)
+		p.handleCINotify(w, body, "")
 		return
 	}
 

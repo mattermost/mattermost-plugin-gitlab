@@ -40,7 +40,7 @@ The notify token rejects a body that includes `X-Gitlab-Event`. The response is 
 /gitlab notify add owner/repo
 ```
 
-The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
+The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A group token posts to channels subscribed to the group. It does not post into a channel subscribed only to a child project. A project path writes project variables only, and those override the group variables.
 
 `notify add` with no extra word marks both variables protected. Jobs on unprotected branches cannot see them. `notify add owner/repo all-branches` publishes them for every branch. A hook, when the test wants event cards, is `/gitlab webhook add owner/repo` with the event names.
 

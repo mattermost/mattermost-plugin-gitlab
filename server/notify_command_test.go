@@ -69,7 +69,7 @@ func TestNotifyAddPublishesVariables(t *testing.T) {
 		message, got := runNotifyAdd(t, []string{"add", "group"})
 		require.Contains(t, message, "This did not create a GitLab hook.")
 		require.Contains(t, message, "protected branches and tags")
-		require.Contains(t, message, "Projects and subgroups inherit")
+		require.Contains(t, message, "channels subscribed to this group")
 		require.Len(t, got, 2)
 		assert.True(t, got[0].Protected)
 		assert.True(t, got[1].Protected)

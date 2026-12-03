@@ -185,9 +185,11 @@ func (p *Plugin) ensureBotChannelMember(channelID string) error {
 	return nil
 }
 
-// handleCINotify posts a CI report that arrived on the plugin webhook URL.
-// The caller has already checked X-Gitlab-Token against the webhook secret.
-func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte) {
+// handleCINotify posts one CI report. tokenScope is empty when the Webhook Secret
+// authorized the request, and the post goes to the project named in the body.
+// A notify token carries its own path. The post goes to subscriptions for that
+// path, so a group token cannot write into a child project's channel.
+func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte, tokenScope string) {
 	if len(body) > notifyMaxBodyBytes {
 		http.Error(w, "Bad request body", http.StatusRequestEntityTooLarge)
 		return
@@ -202,14 +204,22 @@ func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte) {
 		http.Error(w, "project is required", http.StatusBadRequest)
 		return
 	}
-	if err = p.isNamespaceAllowed(project); err != nil {
-		p.auditNotifyPost(project, "", 0, err)
+	deliverTo := project
+	if tokenScope != "" {
+		if !projectInNotifyScope(project, tokenScope) {
+			http.Error(w, "Not authorized", http.StatusUnauthorized)
+			return
+		}
+		deliverTo = tokenScope
+	}
+	if err = p.isNamespaceAllowed(deliverTo); err != nil {
+		p.auditNotifyPost(deliverTo, "", 0, err)
 		http.Error(w, "Not authorized", http.StatusForbidden)
 		return
 	}
-	subs, err := p.notifySubscriptions(project)
+	subs, err := p.notifySubscriptions(deliverTo)
 	if err != nil {
-		p.auditNotifyPost(project, "", 0, err)
+		p.auditNotifyPost(deliverTo, "", 0, err)
 		http.Error(w, "Couldn't create the post", http.StatusInternalServerError)
 		return
 	}
@@ -217,8 +227,8 @@ func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte) {
 		http.Error(w, "no notify subscription for that project", http.StatusNotFound)
 		return
 	}
-	if !p.allowNotify(hashNotifyKey(project)) {
-		p.auditNotifyPost(project, "", 0, errors.New("rate limit"))
+	if !p.allowNotify(hashNotifyKey(deliverTo)) {
+		p.auditNotifyPost(deliverTo, "", 0, errors.New("rate limit"))
 		http.Error(w, "Too many requests", http.StatusTooManyRequests)
 		return
 	}
@@ -230,28 +240,28 @@ func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte) {
 		// that user until the bot is on the team and in the channel.
 		if joinErr := p.ensureBotInChannel(sub.ChannelID); joinErr != nil {
 			lastErr = joinErr
-			p.auditNotifyPost(project, sub.ChannelID, 0, joinErr)
+			p.auditNotifyPost(deliverTo, sub.ChannelID, 0, joinErr)
 			continue
 		}
 		one := copyNotifyRequest(req)
 		if err = applyNotifyTemplate(sub, one); err != nil {
 			lastErr = err
-			p.auditNotifyPost(project, sub.ChannelID, 0, err)
+			p.auditNotifyPost(deliverTo, sub.ChannelID, 0, err)
 			continue
 		}
 		post, textLength, postErr := notifyPost(p.BotUserID, sub.ChannelID, one)
 		if postErr != nil {
 			lastErr = postErr
-			p.auditNotifyPost(project, sub.ChannelID, textLength, postErr)
+			p.auditNotifyPost(deliverTo, sub.ChannelID, textLength, postErr)
 			continue
 		}
 		if err = p.client.Post.CreatePost(post); err != nil {
 			lastErr = err
 			p.client.Log.Warn("can't create notify post", "channel_id", sub.ChannelID, "err", err.Error())
-			p.auditNotifyPost(project, sub.ChannelID, textLength, err)
+			p.auditNotifyPost(deliverTo, sub.ChannelID, textLength, err)
 			continue
 		}
-		p.auditNotifyPost(project, sub.ChannelID, textLength, nil)
+		p.auditNotifyPost(deliverTo, sub.ChannelID, textLength, nil)
 		posted++
 	}
 	if posted == 0 {

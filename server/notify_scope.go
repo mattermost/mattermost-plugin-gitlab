@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
 
 	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
 )
@@ -164,26 +165,32 @@ func (p *Plugin) deleteNotifyCredential(scope string) error {
 	return p.client.KV.Delete(key)
 }
 
-// notifyTokenAllows accepts a group or project notify token for a CI report.
+// notifyTokenScope returns the path a notify token is allowed to post for.
+// The project in the body may be that path or a child of it. Delivery uses the
+// token path, not the child, so one group's token cannot post into a sibling project.
 // The same token must not authorize a GitLab hook event. Callers check the event header first.
-func (p *Plugin) notifyTokenAllows(token string, body []byte) bool {
+func (p *Plugin) notifyTokenScope(token string, body []byte) (string, bool) {
 	if token == "" || p.client == nil {
-		return false
+		return "", false
 	}
 	var scope string
 	if err := p.client.KV.Get(notifyTokenPrefix+hashNotifyKey(token), &scope); err != nil || strings.TrimSpace(scope) == "" {
-		return false
+		return "", false
 	}
+	scope = strings.Trim(strings.TrimSpace(scope), "/")
 	var rec notifyScopeRecord
 	if err := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); err != nil || rec.Scope != scope || rec.Token != token {
-		return false
+		return "", false
 	}
 	req, err := parseNotifyRequest(body)
 	if err != nil {
-		return false
+		return "", false
 	}
 	project := strings.Trim(strings.TrimSpace(req.Project), "/")
-	return projectInNotifyScope(project, scope)
+	if !projectInNotifyScope(project, scope) {
+		return "", false
+	}
+	return scope, true
 }
 
 func projectInNotifyScope(project, scope string) bool {
@@ -222,7 +229,7 @@ func notifyScopeStillUsed(subs *Subscriptions, scope string) bool {
 			if path == "" {
 				path = repoPath
 			}
-			if path == scope || projectInNotifyScope(path, scope) {
+			if path == scope {
 				return true
 			}
 		}
@@ -233,7 +240,7 @@ func notifyScopeStillUsed(subs *Subscriptions, scope string) bool {
 // revokeUnusedNotifyCredentials deletes a scope token once no notify subscription
 // still covers that scope. The check is read again immediately before the delete
 // so a subscription saved after this unsubscribe is not left without a token.
-// A group token stays while any child project is subscribed.
+// A token stays while a notify subscription exists for that exact path.
 func (p *Plugin) revokeUnusedNotifyCredentials(fullPath string) {
 	for _, scope := range notifyScopeCandidates(fullPath) {
 		subs, err := p.GetSubscriptions()
@@ -248,6 +255,16 @@ func (p *Plugin) revokeUnusedNotifyCredentials(fullPath string) {
 
 func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.UserInfo, group, project, webhookURL string, protected bool) (string, error) {
 	scope := namespaceFromGroupAndProject(group, project)
+	// One publish at a time per path. Two overlapping commands would otherwise
+	// write GitLab and the scope record in opposite orders, and the job would
+	// keep a token the record no longer names.
+	mutex, err := cluster.NewMutex(p.API, "notify-publish-"+hashNotifyKey(scope))
+	if err != nil {
+		return "", err
+	}
+	mutex.Lock()
+	defer mutex.Unlock()
+
 	token, oldToken, err := p.stageNotifyToken(scope)
 	if err != nil {
 		return "", err
@@ -300,9 +317,9 @@ func notifyVariableMessage(scope string, groupScope, protected bool) string {
 	if !protected {
 		visibility = "every branch"
 	}
-	where := "This project only. Run the command on the group to cover every project under it."
+	where := "This project only. The token posts to channels subscribed to this project."
 	if groupScope {
-		where = "Projects and subgroups inherit these unless inheritance is turned off."
+		where = "Projects and subgroups inherit these unless inheritance is turned off. Posts go to channels subscribed to this group, not to a channel subscribed only to a child project."
 	}
 	return "Notify CI variables " + mattermostURLVariable + " and " + notifyTokenVariable + " are set on " + scope +
 		" for " + visibility + ". " + where +
