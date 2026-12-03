@@ -417,6 +417,21 @@ func (mr *MockGitlabMockRecorder) GitlabURL() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GitlabURL", reflect.TypeOf((*MockGitlab)(nil).GitlabURL))
 }
 
+// GroupAccessLevel mocks base method.
+func (m *MockGitlab) GroupAccessLevel(arg0 context.Context, arg1 *gitlab.UserInfo, arg2 *oauth2.Token, arg3 string) (gitlab0.AccessLevelValue, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GroupAccessLevel", arg0, arg1, arg2, arg3)
+	ret0, _ := ret[0].(gitlab0.AccessLevelValue)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GroupAccessLevel indicates an expected call of GroupAccessLevel.
+func (mr *MockGitlabMockRecorder) GroupAccessLevel(arg0, arg1, arg2, arg3 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GroupAccessLevel", reflect.TypeOf((*MockGitlab)(nil).GroupAccessLevel), arg0, arg1, arg2, arg3)
+}
+
 // ListAssignedIssues mocks base method.
 func (m *MockGitlab) ListAssignedIssues(arg0 context.Context, arg1 *gitlab.UserInfo, arg2 *oauth2.Token) ([]*gitlab0.Issue, error) {
 	m.ctrl.T.Helper()

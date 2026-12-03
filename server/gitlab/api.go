@@ -352,6 +352,33 @@ func (g *gitlab) GetGroup(ctx context.Context, user *UserInfo, token *oauth2.Tok
 	return groupData, nil
 }
 
+// GroupAccessLevel reads the caller's access on a group, including membership
+// inherited from a parent group. A successful group fetch is not enough: a public
+// group is visible to someone who has no role on it.
+func (g *gitlab) GroupAccessLevel(ctx context.Context, user *UserInfo, token *oauth2.Token, group string) (internGitlab.AccessLevelValue, error) {
+	if user == nil || token == nil || user.GitlabUserID == 0 || strings.TrimSpace(group) == "" {
+		return internGitlab.NoPermissions, errors.New("gitlab user is missing")
+	}
+	client, err := g.GitlabConnect(*token)
+	if err != nil {
+		return internGitlab.NoPermissions, err
+	}
+	u := fmt.Sprintf("groups/%s/members/all/%d", internGitlab.PathEscape(strings.Trim(strings.TrimSpace(group), "/")), user.GitlabUserID)
+	req, err := client.NewRequest(http.MethodGet, u, nil, []internGitlab.RequestOptionFunc{internGitlab.WithContext(ctx)})
+	if err != nil {
+		return internGitlab.NoPermissions, err
+	}
+	member := new(internGitlab.GroupMember)
+	resp, err := client.Do(req, member)
+	if respErr := checkResponse(resp); respErr != nil {
+		return internGitlab.NoPermissions, respErr
+	}
+	if err != nil {
+		return internGitlab.NoPermissions, err
+	}
+	return member.AccessLevel, nil
+}
+
 func (g *gitlab) GetLHSData(ctx context.Context, user *UserInfo, token *oauth2.Token) (*LHSContent, error) {
 	client, err := g.GitlabConnect(*token)
 	if err != nil {

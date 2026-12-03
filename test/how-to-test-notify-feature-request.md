@@ -4,7 +4,7 @@ Remove this file after the test team finishes. It is a temporary test plan, not 
 
 Notify is a CI job posting its own message to a Mattermost channel. It is a different path from a GitLab pipeline, job, merge request, or issue card.
 
-Use a Mattermost user who has connected GitLab with `/gitlab connect`. Subscribing does not require a team admin or a system admin. Creating the hook and the CI variables requires GitLab Maintainer or Owner on that project or group.
+Use a Mattermost user who has connected GitLab with `/gitlab connect`. Subscribing does not require a team admin or a system admin. Creating the hook and the CI variables requires GitLab Maintainer or Owner on that project or group. Saving a notify, pipeline, deployment, or release template requires GitLab Reporter or higher on that project or group. Channel membership is not enough. A public project does not waive the role. Guest is not enough. Access inherited from a parent group counts. If the person who runs `subscriptions add` is below Reporter, the subscription is still saved and the editor does not open.
 
 The plugin webhook URL is:
 
@@ -50,7 +50,7 @@ The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATT
 /gitlab subscriptions add owner/repo notify
 ```
 
-`owner/repo` is the GitLab path, the same string as `CI_PROJECT_PATH`. The command opens the notify editor. Save a row titled `Coverage Report`:
+`owner/repo` is the GitLab path, the same string as `CI_PROJECT_PATH`. The command opens the notify editor when that user has Reporter or higher. Save a row titled `Coverage Report`:
 
 ```text
 ### Coverage {{coverage}}

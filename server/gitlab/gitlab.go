@@ -43,6 +43,11 @@ type Gitlab interface {
 	GetUserDetails(ctx context.Context, user *UserInfo, token *oauth2.Token) (*internGitlab.User, error)
 	GetProject(ctx context.Context, user *UserInfo, token *oauth2.Token, owner, repo string) (*internGitlab.Project, error)
 	GetGroup(ctx context.Context, user *UserInfo, token *oauth2.Token, owner, repo string) (*internGitlab.Group, error)
+	// GroupAccessLevel returns the caller's access on the group, including access
+	// inherited from a parent group. ErrNotFound means the user is not a member.
+	// The group record itself has no access field in this client, so this reads
+	// the inherited member endpoint instead of treating a public group as enough.
+	GroupAccessLevel(ctx context.Context, user *UserInfo, token *oauth2.Token, group string) (internGitlab.AccessLevelValue, error)
 	GetYourPrDetails(ctx context.Context, log logger.Logger, user *UserInfo, token *oauth2.Token, prList []*PRDetails) ([]*PRDetails, error)
 	GetReviews(ctx context.Context, user *UserInfo, client *internGitlab.Client) ([]*internGitlab.MergeRequest, error)
 	GetYourAssignedPrs(ctx context.Context, user *UserInfo, client *internGitlab.Client) ([]*internGitlab.MergeRequest, error)

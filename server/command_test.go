@@ -210,6 +210,22 @@ var subscribeCommandTests = []subscribeCommandTest{
 		// GetGroup is not mocked here, so gomock fails the test if it is called.
 	},
 	{
+		testName:                  "Notify subscribe on a public project does not open the editor without Reporter",
+		parameters:                []string{"add", "group/project", "notify"},
+		mockGitlab:                true,
+		want:                      "Successfully subscribed to group/project.\n" + templateEditPermissionMessage,
+		mattermostURL:             "example.com",
+		publicProjectNoMembership: true,
+	},
+	{
+		testName:      "Notify subscribe on a group does not open the editor without Reporter",
+		parameters:    []string{"add", "group", "notify"},
+		mockGitlab:    true,
+		groupOnly:     true,
+		want:          "Successfully subscribed to group.\n" + templateEditPermissionMessage,
+		mattermostURL: "example.com",
+	},
+	{
 		testName:                  "Non-member can subscribe to a public project",
 		parameters:                []string{"add", "group/project", "issues"},
 		mockGitlab:                true,
@@ -382,6 +398,9 @@ func TestSubscribeCommand(t *testing.T) {
 			subscribeMessage, _ := p.subscribeCommand(context.Background(), test.parameters, channelID, &configuration{}, userInfo)
 
 			assert.Equal(t, test.want, subscribeMessage, "Subscribe command message should be the same.")
+			if strings.Contains(test.want, templateEditPermissionMessage) {
+				api.AssertNotCalled(t, "PublishWebSocketEvent", wsEventMessageTemplate, mock.Anything, mock.Anything)
+			}
 			if test.rejectsWithoutWrite {
 				api.AssertNotCalled(t, "KVSet", SubscriptionsKey, mock.Anything)
 				api.AssertNotCalled(t, "KVSetWithOptions", SubscriptionsKey, mock.Anything, mock.Anything)
@@ -607,15 +626,22 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 		if test.expectHookLookup {
 			mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, test.projectHookErr)
 		}
+		if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+			mockedClient.EXPECT().GroupAccessLevel(gomock.Any(), gomock.Any(), gomock.Any(), "group").Return(gitLabAPI.GuestPermissions, nil)
+		}
 	default:
 		mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("group", "project", false, nil)
 		switch {
 		case test.getProjectErr != nil:
 			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, test.getProjectErr)
 		case test.publicProjectNoMembership:
-			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
+			projectCall := mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
 				Visibility: gitLabAPI.PublicVisibility,
 			}, nil)
+			// Subscribe checks visibility, then a notify subscription checks the role again.
+			if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+				projectCall.Times(2)
+			}
 		default:
 			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
 				Permissions: &gitLabAPI.Permissions{
@@ -662,8 +688,13 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 	api := &plugintest.API{}
 	api.On("GetConfig", mock.Anything).Return(conf)
 	api.On("KVGet", "user_id_usertoken").Return([]byte(encryptedToken), nil)
-	api.On("KVGet", "user_id_userinfo").Return(subVal, nil).Once()
-	api.On("KVGet", "user_id_gitlabtoken").Return(jsonInfo, nil).Once()
+	if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+		// Notify checks the GitLab role after the subscribe check, so the user record is read twice.
+		api.On("KVGet", "user_id_userinfo").Return(jsonInfo, nil)
+	} else {
+		api.On("KVGet", "user_id_userinfo").Return(subVal, nil).Once()
+		api.On("KVGet", "user_id_gitlabtoken").Return(jsonInfo, nil).Once()
+	}
 	api.On("KVGet", "subscriptions").Return(subVal, nil)
 
 	api.On("KVSet", mock.Anything, mock.Anything).Return(nil)

@@ -14,6 +14,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	gitlabLib "github.com/xanzy/go-gitlab"
@@ -383,6 +384,49 @@ func (p *Plugin) permissionToSubscribe(ctx context.Context, userID, namespace, p
 	}
 
 	return effectiveAccess(result.Permissions) > gitlabLib.GuestPermissions
+}
+
+const templateEditPermissionMessage = "You need Reporter or higher on this GitLab project or group to edit its message templates."
+
+// permissionToEditTemplate reports whether the user may change wording the GitLab bot posts.
+// Reporter or higher is required. Public visibility does not count, and a group path is checked
+// the same way, including access inherited from a parent group. A lookup error denies the edit.
+func (p *Plugin) permissionToEditTemplate(ctx context.Context, userID, namespace, project string) bool {
+	if userID == "" {
+		return false
+	}
+	if project != "" {
+		return p.permissionToProject(ctx, userID, namespace, project)
+	}
+	return p.permissionToEditGroupTemplate(ctx, userID, namespace)
+}
+
+func (p *Plugin) permissionToEditGroupTemplate(ctx context.Context, userID, group string) bool {
+	group = strings.Trim(strings.TrimSpace(group), "/")
+	if userID == "" || group == "" {
+		return false
+	}
+	if err := p.isNamespaceAllowed(group); err != nil {
+		return false
+	}
+	info, apiErr := p.getGitlabUserInfoByMattermostID(userID)
+	if apiErr != nil {
+		return false
+	}
+	var level gitlabLib.AccessLevelValue
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		got, accessErr := p.getGitlabClient().GroupAccessLevel(ctx, info, token, group)
+		if accessErr != nil {
+			return accessErr
+		}
+		level = got
+		return nil
+	})
+	if err != nil {
+		p.client.Log.Warn("Can't confirm group access for a message template", "err", err.Error(), "group", group)
+		return false
+	}
+	return level > gitlabLib.GuestPermissions
 }
 
 // fetchProjectAsUser loads a project using the given Mattermost user's GitLab

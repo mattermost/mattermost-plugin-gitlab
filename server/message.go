@@ -64,8 +64,9 @@ func (p *Plugin) loadMessageSubscription(ctx context.Context, info *gitlab.UserI
 	if _, memberErr := p.client.Channel.GetMember(channelID, info.UserID); memberErr != nil {
 		return "", nil, "You are not a member of this channel."
 	}
-	if project != "" && !p.permissionToSubscribe(ctx, info.UserID, namespace, project, false) {
-		return "", nil, "You don't have the permissions to create subscriptions for this project."
+	// Subscribe still allows a public project with no role. Editing the bot's wording does not.
+	if !p.permissionToEditTemplate(ctx, info.UserID, namespace, project) {
+		return "", nil, templateEditPermissionMessage
 	}
 
 	sub, findErr := p.findChannelSubscription(channelID, repository)

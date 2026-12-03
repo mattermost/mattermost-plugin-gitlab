@@ -45,6 +45,8 @@ Any list that contains the token ` + "`notify`" + ` opens the notify editor. ` +
 * ` + "`notify`" + `: a CI job writes the post and sends it to the plugin webhook. This is not a GitLab hook event. ` + "`/gitlab notify add owner/repo`" + ` publishes the URL and the notify token that job uses. The post is written as the GitLab bot, and the bot joins the channel so Mattermost will accept that post.
 * ` + "`label:\"bug\"`" + `: only for ` + "`merges`" + ` or ` + "`issues`" + `. The label must already exist on the project or group. Example: ` + "`merges,issues,label:\"bug\"`" + `.
 
+` + "`/gitlab subscriptions message`" + ` saves the wording for ` + "`pipeline`" + `, ` + "`deployments`" + `, ` + "`releases`" + `, and ` + "`notify`" + `. You need Reporter or higher on that GitLab project or group. Membership in the Mattermost channel is not enough. A public project does not waive the role. Guest is not enough. Access inherited from a parent group counts.
+
 Features other than a notify-only list need a GitLab hook. The GitLab bot joins the channel for those features and for notify, because both kinds of post use the bot. Create the hook with ` + "`/gitlab webhook add owner/repo`" + `.
 
 ###### Notify
@@ -88,7 +90,7 @@ These lists also open the editor, because each one contains notify:
 ` + "`jobs`" + ` adds the fixed status card and requires a GitLab hook. ` + "`*`" + ` is every subscription feature. ` + "`merges`" + ` is the merge request name. ` + "`merge_request`" + ` is rejected and the editor does not open.
 
 4. In the editor, leave **Default** as ` + "`{{text}}`" + ` unless you check **Change the default notify message**. Click **Add message** for each report. The title is what the job sends as ` + "`message`" + `. The match is exact, including capitals.
-5. Reopen later with ` + "`/gitlab subscriptions message owner/repo notify`" + `.
+5. Reopen later with ` + "`/gitlab subscriptions message owner/repo notify`" + `. Saving the editor requires Reporter or higher on that project or group. A public project does not waive the role. If the person who runs ` + "`subscriptions add`" + ` is below Reporter, the subscription is still saved and the editor does not open.
 6. ` + "`/gitlab subscriptions list`" + ` shows the titles.
 
 The job POSTs to:
@@ -269,7 +271,7 @@ A group path is inherited by projects and subgroups unless inheritance is turned
 
 ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is a notify token for that path. It is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. The job posts to ` + "`MATTERMOST_URL`" + ` with ` + "`X-Gitlab-Token`" + ` set to the notify token and with no ` + "`X-Gitlab-Event`" + ` header.
 
-The channel still needs a subscription that includes ` + "`notify`" + `. Skip the job when ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is empty.
+The channel still needs a subscription that includes ` + "`notify`" + `. Saving the notify messages requires Reporter or higher on that project or group. A channel member who is only a Guest, or who can see a public project without that role, cannot change what the bot posts. Skip the job when ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is empty.
 
 GitLab event cards are a separate command. ` + "`/gitlab webhook add owner/repo PipelineEvents`" + ` creates the hook and does not publish these variables.
 `)

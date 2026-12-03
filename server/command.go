@@ -49,7 +49,7 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
 * |/gitlab subscriptions help| - What each subscription feature posts, including notify
 * |/gitlab subscriptions examples| - Copy-paste setups. |examples notify| is the CI post setup
 * |/gitlab subscriptions delete owner/repo| - Unsubscribe the current channel from a repository
-* |/gitlab subscriptions message owner[/repo] pipeline|deployments|releases|notify| - Open the dialog that edits the {{key}} wording. Notify can hold several titled messages. The command never saves the wording itself. Jobs always use the standard card.
+* |/gitlab subscriptions message owner[/repo] pipeline|deployments|releases|notify| - Open the dialog that edits the {{key}} wording. Requires Reporter or higher on that GitLab project or group. A public project does not waive the role. Notify can hold several titled messages. The command never saves the wording itself. Jobs always use the standard card.
 * |/gitlab pipelines run [owner]/repo [ref]| - Run a pipeline for specific repository and ref (branch/tag)
 * |/gitlab me| - Display the connected GitLab account
 * |/gitlab settings [setting] [value]| - Update your user settings
@@ -1090,14 +1090,18 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 	repository := fullPathFromNamespaceAndProject(namespace, project)
 	shown := strings.Trim(repository, "/")
 	if probe.HasFeature(subscription.TemplateNotify) {
-		sub, findErr := p.findChannelSubscription(channelID, repository)
-		if findErr != nil {
-			p.client.Log.Warn("subscribed, but could not open the notify message dialog", "err", findErr.Error())
+		if !p.permissionToEditTemplate(ctx, info.UserID, namespace, project) {
+			hookStatusMessage += "\n" + templateEditPermissionMessage
 		} else {
-			if sub == nil {
-				sub = &subscription.Subscription{}
+			sub, findErr := p.findChannelSubscription(channelID, repository)
+			if findErr != nil {
+				p.client.Log.Warn("subscribed, but could not open the notify message dialog", "err", findErr.Error())
+			} else {
+				if sub == nil {
+					sub = &subscription.Subscription{}
+				}
+				p.openMessageTemplateModal(info.UserID, channelID, shown, subscription.TemplateNotify, subscription.DefaultTemplate(subscription.TemplateNotify), subscription.TemplateHelp(subscription.TemplateNotify), sub.NotifyMessagesForEdit(), subscription.DefaultTemplate(subscription.TemplateNotify))
 			}
-			p.openMessageTemplateModal(info.UserID, channelID, shown, subscription.TemplateNotify, subscription.DefaultTemplate(subscription.TemplateNotify), subscription.TemplateHelp(subscription.TemplateNotify), sub.NotifyMessagesForEdit(), subscription.DefaultTemplate(subscription.TemplateNotify))
 		}
 	}
 
