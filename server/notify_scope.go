@@ -200,37 +200,54 @@ func generateNotifyToken() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// rotateNotifyCredential replaces the token for a scope. The previous token stops
-// working, so a leaked value can be revoked by running webhook add again.
-func (p *Plugin) rotateNotifyCredential(scope string) (string, error) {
+// stageNotifyToken writes the lookup for a new token and leaves the current
+// scope record in place. The new token cannot authorize until commitNotifyToken
+// points the record at it, so a failed GitLab write can drop the staged lookup
+// and the previous token keeps working.
+func (p *Plugin) stageNotifyToken(scope string) (token, oldToken string, err error) {
 	scope = strings.Trim(strings.TrimSpace(scope), "/")
-	key := notifyScopePrefix + hashNotifyKey(scope)
 	var rec notifyScopeRecord
-	if err := p.client.KV.Get(key, &rec); err != nil {
-		p.client.Log.Warn("notify credential read failed", "err", err.Error())
+	if readErr := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); readErr != nil {
+		p.client.Log.Warn("notify credential read failed", "err", readErr.Error())
 		rec = notifyScopeRecord{}
 	}
-	oldToken := ""
 	if rec.Scope == scope {
 		oldToken = rec.Token
 	}
-	token, err := generateNotifyToken()
+	token, err = generateNotifyToken()
 	if err != nil {
-		return "", err
-	}
-	rec = notifyScopeRecord{Token: token, Scope: scope}
-	if _, err = p.client.KV.Set(key, rec); err != nil {
-		return "", errors.Wrap(err, "failed to store notify credential")
+		return "", "", err
 	}
 	if _, err = p.client.KV.Set(notifyTokenPrefix+hashNotifyKey(token), scope); err != nil {
-		return "", errors.Wrap(err, "failed to store notify credential")
+		return "", "", errors.Wrap(err, "failed to store notify credential")
+	}
+	return token, oldToken, nil
+}
+
+// commitNotifyToken makes the staged token the one that authorizes this scope,
+// then removes the previous lookup. A lookup that the record does not name cannot
+// authorize, including when this delete fails.
+func (p *Plugin) commitNotifyToken(scope, token, oldToken string) error {
+	scope = strings.Trim(strings.TrimSpace(scope), "/")
+	rec := notifyScopeRecord{Token: token, Scope: scope}
+	if _, err := p.client.KV.Set(notifyScopePrefix+hashNotifyKey(scope), rec); err != nil {
+		return errors.Wrap(err, "failed to store notify credential")
 	}
 	if oldToken != "" && oldToken != token {
-		if err = p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(oldToken)); err != nil {
-			return "", errors.Wrap(err, "failed to revoke previous notify token")
+		if err := p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(oldToken)); err != nil {
+			p.client.Log.Warn("failed to delete previous notify token", "err", err.Error())
 		}
 	}
-	return token, nil
+	return nil
+}
+
+func (p *Plugin) discardStagedNotifyToken(token string) {
+	if token == "" {
+		return
+	}
+	if err := p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(token)); err != nil {
+		p.client.Log.Warn("failed to discard staged notify token", "err", err.Error())
+	}
 }
 
 // deleteNotifyCredential removes a scope token and the lookup entry for that token.
@@ -261,6 +278,10 @@ func (p *Plugin) notifyTokenAllows(token string, body []byte) bool {
 	}
 	var scope string
 	if err := p.client.KV.Get(notifyTokenPrefix+hashNotifyKey(token), &scope); err != nil || strings.TrimSpace(scope) == "" {
+		return false
+	}
+	var rec notifyScopeRecord
+	if err := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); err != nil || rec.Scope != scope || rec.Token != token {
 		return false
 	}
 	req, err := parseNotifyRequest(body)
@@ -316,13 +337,16 @@ func notifyScopeStillUsed(subs *Subscriptions, scope string) bool {
 }
 
 // revokeUnusedNotifyCredentials deletes a scope token once no notify subscription
-// still covers that scope. A group token stays while any child project is subscribed.
-func (p *Plugin) revokeUnusedNotifyCredentials(subs *Subscriptions, fullPath string) {
+// still covers that scope. The check is read again immediately before the delete
+// so a subscription saved after this unsubscribe is not left without a token.
+// A group token stays while any child project is subscribed.
+func (p *Plugin) revokeUnusedNotifyCredentials(fullPath string) {
 	for _, scope := range notifyScopeCandidates(fullPath) {
-		if notifyScopeStillUsed(subs, scope) {
+		subs, err := p.GetSubscriptions()
+		if err != nil || notifyScopeStillUsed(subs, scope) {
 			continue
 		}
-		if err := p.deleteNotifyCredential(scope); err != nil {
+		if err = p.deleteNotifyCredential(scope); err != nil {
 			p.client.Log.Warn("failed to revoke notify credential", "scope", scope, "err", err.Error())
 		}
 	}
@@ -330,7 +354,7 @@ func (p *Plugin) revokeUnusedNotifyCredentials(subs *Subscriptions, fullPath str
 
 func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.UserInfo, group, project, webhookURL string, protected bool) (string, error) {
 	scope := namespaceFromGroupAndProject(group, project)
-	token, err := p.rotateNotifyCredential(scope)
+	token, oldToken, err := p.stageNotifyToken(scope)
 	if err != nil {
 		return "", err
 	}
@@ -365,9 +389,13 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 		return nil
 	})
 	if err != nil {
+		p.discardStagedNotifyToken(token)
 		if errors.Is(err, gitlab.ErrForbidden) {
 			return "", errors.New("Maintainer or Owner is required to set CI/CD variables")
 		}
+		return "", err
+	}
+	if err = p.commitNotifyToken(scope, token, oldToken); err != nil {
 		return "", err
 	}
 	return notifyVariableMessage(scope, project == "", protected), nil

@@ -79,9 +79,9 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 	api.On("KVGet", mock.Anything).Return(nil, nil)
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
 	stubBotCanPost(api, channelID)
-	var created model.Post
+	var created *model.Post
 	api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
-		created = *args.Get(0).(*model.Post)
+		created = args.Get(0).(*model.Post).Clone()
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
@@ -96,6 +96,7 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 	p.handleWebhook(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, created)
 	assert.Equal(t, "### Coverage 84.2%", created.Message)
 	assert.Equal(t, channelID, created.ChannelId)
 	assert.Equal(t, "bot-id", created.UserId)
@@ -126,9 +127,9 @@ func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 	api.On("KVGet", mock.Anything).Return(nil, nil)
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
 	stubBotCanPost(api, channelID)
-	var created model.Post
+	var created *model.Post
 	api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
-		created = *args.Get(0).(*model.Post)
+		created = args.Get(0).(*model.Post).Clone()
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
@@ -143,6 +144,7 @@ func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 	p.handleWebhook(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, created)
 	assert.Equal(t, "### Coverage 84.2%\n**Package**: server", created.Message)
 	assert.Equal(t, "bot-id", created.UserId)
 	attachments, ok := created.GetProp(model.PostPropsAttachments).([]*model.SlackAttachment)

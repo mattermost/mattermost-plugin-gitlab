@@ -264,7 +264,7 @@ func (p *Plugin) Unsubscribe(channelID string, fullPath string) (bool, *Subscrip
 		return false, subs, err
 	}
 	if removedNotify {
-		p.revokeUnusedNotifyCredentials(subs, fullPath)
+		p.revokeUnusedNotifyCredentials(fullPath)
 	}
 	return true, subs, nil
 }

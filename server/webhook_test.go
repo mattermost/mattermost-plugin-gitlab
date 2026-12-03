@@ -160,6 +160,9 @@ func TestHandleWebhookNotifyTokenDoesNotAuthorizeHookEvents(t *testing.T) {
 	p := &Plugin{configuration: &configuration{WebhookSecret: "secret"}}
 	api := &plugintest.API{}
 	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group/proj"`), nil)
+	scopeRecord, marshalErr := json.Marshal(notifyScopeRecord{Token: token, Scope: "group/proj"})
+	require.NoError(t, marshalErr)
+	api.On("KVGet", notifyScopePrefix+hashNotifyKey("group/proj")).Return(scopeRecord, nil)
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
