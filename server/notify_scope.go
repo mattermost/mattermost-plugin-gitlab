@@ -37,98 +37,14 @@ type notifyScopeRecord struct {
 	Scope string `json:"scope"`
 }
 
-type webhookAddArgs struct {
-	triggers  string
-	url       string
-	hookToken string
-	notify    bool
-	protected bool
-}
-
-// parseWebhookAddArgs pulls notify out of the webhook add tail. notify alone
-// publishes CI variables for protected branches and tags. notify all-branches
-// publishes them for every branch. protected is still accepted and means the
-// same as notify alone. Everything left keeps the old order: triggers, url, token.
-func parseWebhookAddArgs(args []string) (webhookAddArgs, string) {
-	var out webhookAddArgs
-	rest := make([]string, 0, len(args))
-	skipNext := false
-	for i, word := range args {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if !strings.EqualFold(word, "notify") {
-			rest = append(rest, word)
-			continue
-		}
-		out.notify = true
-		out.protected = true
-		next := args[i+1:]
-		if len(next) == 0 {
-			continue
-		}
-		switch strings.ToLower(next[0]) {
-		case "all-branches":
-			out.protected = false
-			skipNext = true
-		case "protected":
-			skipNext = true
-		}
-	}
-	if len(rest) > 3 {
-		return webhookAddArgs{}, unknownActionMessage
-	}
-	if len(rest) > 0 {
-		out.triggers = rest[0]
-	}
-	if len(rest) > 1 {
-		out.url = rest[1]
-	}
-	if len(rest) > 2 {
-		out.hookToken = rest[2]
-	}
-	return out, ""
-}
-
-// webhookAddNotifyItems is the suggestion list right after the project path.
-// * and *noSSL are included only while that token is being typed, so a finished
-// * can be consumed and protected can be offered next. They are not shown on an empty token.
-func webhookAddNotifyItems(userInput string) []model.AutocompleteListItem {
-	items := []model.AutocompleteListItem{{
-		Item:     "notify",
-		HelpText: "The job sends its own report. This publishes MATTERMOST_URL and a notify token for protected branches and tags. It does not create a hook unless you also name an event.",
-	}}
-	if strings.HasPrefix(trailingWebhookToken(userInput), "*") {
-		items = append(items,
-			model.AutocompleteListItem{Item: "*"},
-			model.AutocompleteListItem{Item: "*noSSL"},
-		)
-	}
-	return items
-}
-
-// webhookAddAllBranchesItems offers all-branches only after notify.
-// After * the next word is the hook URL, so the suggestion stays hidden there.
-func webhookAddAllBranchesItems(userInput string) []model.AutocompleteListItem {
-	if !webhookAddHasNotify(userInput) {
-		return []model.AutocompleteListItem{}
-	}
-	return []model.AutocompleteListItem{{
-		Item:     "all-branches",
-		HelpText: allBranchesNotifyHelp,
-	}}
-}
-
-// webhookEventAutocompleteItems is the event list. After notify, *, or *noSSL is
+// webhookEventAutocompleteItems is the event list. After * or *noSSL is
 // already finished, an empty next word would match every event, so the list closes.
-// protected stays available from its own suggestion.
 func webhookEventAutocompleteItems(userInput string) []model.AutocompleteListItem {
 	if webhookEventListSuppressed(userInput) {
 		return []model.AutocompleteListItem{}
 	}
 	return []model.AutocompleteListItem{
-		{Item: "*", HelpText: "Every event, and GitLab checks the Mattermost certificate. Without notify, leaving the events off does the same thing. notify alone does not create a hook."},
+		{Item: "*", HelpText: "Every event, and GitLab checks the Mattermost certificate. Same as leaving the events off the command."},
 		{Item: "*noSSL", HelpText: "Every event, and GitLab does not check the certificate. Use this only when GitLab cannot verify it."},
 		{Item: "SSLverification", HelpText: "Check the Mattermost certificate when you name the events yourself. PushEvents alone does not turn this on."},
 		{Item: "PushEvents", HelpText: "Pushes. The channel subscription feature is pushes."},
@@ -150,41 +66,12 @@ func webhookEventListSuppressed(userInput string) bool {
 	if !strings.HasSuffix(userInput, " ") && !strings.HasSuffix(userInput, "\t") {
 		return false
 	}
-	return webhookAddHasNotifyOrAllEvents(userInput)
-}
-
-func webhookAddHasNotify(userInput string) bool {
 	for field := range strings.FieldsSeq(userInput) {
-		if strings.EqualFold(field, "notify") {
+		if field == "*" || strings.EqualFold(field, "*noSSL") {
 			return true
 		}
 	}
 	return false
-}
-
-func webhookAddHasNotifyOrAllEvents(userInput string) bool {
-	for field := range strings.FieldsSeq(userInput) {
-		if strings.EqualFold(field, "notify") || field == "*" || strings.EqualFold(field, "*noSSL") {
-			return true
-		}
-	}
-	return false
-}
-
-func trailingWebhookToken(userInput string) string {
-	fields := strings.Fields(userInput)
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[len(fields)-1]
-}
-
-func (p *Plugin) autocompleteWebhookAddNotify(w http.ResponseWriter, r *http.Request) {
-	writeAutocompleteItems(w, webhookAddNotifyItems(r.URL.Query().Get("user_input")))
-}
-
-func (p *Plugin) autocompleteWebhookAddAllBranches(w http.ResponseWriter, r *http.Request) {
-	writeAutocompleteItems(w, webhookAddAllBranchesItems(r.URL.Query().Get("user_input")))
 }
 
 func (p *Plugin) autocompleteWebhookAddEvents(w http.ResponseWriter, r *http.Request) {
@@ -421,6 +308,6 @@ func notifyVariableMessage(scope string, groupScope, protected bool) string {
 		" for " + visibility + ". " + where +
 		" " + notifyTokenVariable + " is a notify token for this path, not the Webhook Secret." +
 		" The channel still needs a subscription that includes notify." +
-		" Running webhook add notify again replaces the token." +
+		" Running notify add again replaces the token." +
 		" Skip the job when " + notifyTokenVariable + " is empty."
 }

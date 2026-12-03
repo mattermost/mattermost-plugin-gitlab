@@ -871,130 +871,23 @@ func TestAddWebhookCommand(t *testing.T) {
 	}
 }
 
-func TestWebhookAddAllBranchesSuggestionWaitsForNotify(t *testing.T) {
-	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj "))
-	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj JobEvents "))
-	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj * "))
-	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj *noSSL "))
-
-	for _, input := range []string{
-		"/gitlab webhook add group/proj notify",
-		"/gitlab webhook add group/proj notify ",
-	} {
-		items := webhookAddAllBranchesItems(input)
-		require.Len(t, items, 1, input)
-		assert.Equal(t, "all-branches", items[0].Item)
-		assert.Equal(t, allBranchesNotifyHelp, items[0].HelpText)
-	}
-
-	notifyItems := webhookAddNotifyItems("/gitlab webhook add group/proj ")
-	require.Len(t, notifyItems, 1)
-	assert.Equal(t, "notify", notifyItems[0].Item)
-	assert.NotEmpty(t, notifyItems[0].HelpText)
-
+func TestWebhookEventListClosesAfterAllEvents(t *testing.T) {
 	events := webhookEventAutocompleteItems("/gitlab webhook add group/proj ")
 	require.NotEmpty(t, events)
 	for _, item := range events {
 		assert.NotEmpty(t, item.HelpText, item.Item)
 	}
-	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify "))
-	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify all-branches "))
 	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj * "))
-	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify"))
-
-	starItems := webhookAddNotifyItems("/gitlab webhook add group/proj *")
-	require.Len(t, starItems, 3)
+	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj *noSSL "))
+	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj PipelineEvents "))
+	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj *"))
 }
 
-func TestParseWebhookAddArgs(t *testing.T) {
-	parsed, errText := parseWebhookAddArgs(nil)
-	require.Empty(t, errText)
-	assert.False(t, parsed.notify)
-
-	parsed, errText = parseWebhookAddArgs([]string{"notify"})
-	require.Empty(t, errText)
-	assert.True(t, parsed.notify)
-	assert.True(t, parsed.protected)
-
-	parsed, errText = parseWebhookAddArgs([]string{"notify", "all-branches"})
-	require.Empty(t, errText)
-	assert.True(t, parsed.notify)
-	assert.False(t, parsed.protected)
-	assert.Empty(t, parsed.triggers)
-
-	parsed, errText = parseWebhookAddArgs([]string{"notify", "protected"})
-	require.Empty(t, errText)
-	assert.True(t, parsed.notify)
-	assert.True(t, parsed.protected)
-
-	parsed, errText = parseWebhookAddArgs([]string{"JobEvents,PipelineEvents", "notify", "all-branches"})
-	require.Empty(t, errText)
-	assert.True(t, parsed.notify)
-	assert.False(t, parsed.protected)
-	assert.Equal(t, "JobEvents,PipelineEvents", parsed.triggers)
-
-	parsed, errText = parseWebhookAddArgs([]string{"*", "https://example.com/hook", "custom-token", "notify", "protected"})
-	require.Empty(t, errText)
-	assert.Equal(t, "*", parsed.triggers)
-	assert.Equal(t, "https://example.com/hook", parsed.url)
-	assert.Equal(t, "custom-token", parsed.hookToken)
-	assert.True(t, parsed.protected)
-
-	parsed, errText = parseWebhookAddArgs([]string{"notify", "everywhere"})
-	require.Empty(t, errText)
-	assert.True(t, parsed.notify)
-	assert.True(t, parsed.protected)
-	assert.Equal(t, "everywhere", parsed.triggers)
-}
-
-func TestAddWebhookCommandPublishesProtectedNotifyVariables(t *testing.T) {
+func TestWebhookAddNotifyRedirectsToNotifyCommand(t *testing.T) {
 	p := new(Plugin)
-	mockCtrl := gomock.NewController(t)
-	mockedClient := mocks.NewMockGitlab(mockCtrl)
-	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
-	var got []gitlab.CIVariable
-	mockedClient.EXPECT().UpsertGroupCIVariable(gomock.Any(), gomock.Any(), gomock.Any(), "group", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ *gitlab.UserInfo, _ *oauth2.Token, _ string, variable gitlab.CIVariable) error {
-			got = append(got, variable)
-			return nil
-		}).Times(2)
-	p.gitlabClient = mockedClient
-
-	conf := &model.Config{}
-	siteURL := "https://example.com"
-	conf.ServiceSettings.SiteURL = &siteURL
-	encryptedToken, err := encrypt([]byte(testEncryptionKey), testGitlabToken)
-	require.NoError(t, err)
-	p.configuration = &configuration{
-		EncryptionKey: testEncryptionKey,
-		WebhookSecret: testConfiguredHookValue,
-	}
-	api := &plugintest.API{}
-	api.On("GetConfig", mock.Anything).Return(conf)
-	api.On("KVGet", "_usertoken").Return([]byte(encryptedToken), nil)
-	api.On("KVGet", mock.MatchedBy(func(key string) bool {
-		return strings.HasPrefix(key, notifyScopePrefix)
-	})).Return(nil, nil)
-	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
-	api.On("LogAuditRec", mock.Anything).Maybe()
-	p.SetAPI(api)
-	p.client = pluginapi.NewClient(api, p.Driver)
-
-	gotMessage := p.webhookCommand(context.Background(), []string{"add", "group", "notify", "protected"}, &gitlab.UserInfo{}, true)
-
-	require.Contains(t, gotMessage, "No GitLab hook was created")
-	require.NotContains(t, gotMessage, "Push Events")
-	require.Contains(t, gotMessage, "protected branches and tags")
-	require.Contains(t, gotMessage, "Projects and subgroups inherit")
-	require.Len(t, got, 2)
-	assert.Equal(t, mattermostURLVariable, got[0].Key)
-	assert.False(t, got[0].Masked)
-	assert.True(t, got[0].Protected)
-	assert.Equal(t, "https://example.com/"+inboundWebhookURL, got[0].Value)
-	assert.Equal(t, notifyTokenVariable, got[1].Key)
-	assert.True(t, got[1].Masked)
-	assert.True(t, got[1].Protected)
-	assert.NotEqual(t, testConfiguredHookValue, got[1].Value)
+	got := p.webhookCommand(context.Background(), []string{"add", "group/proj", "notify", "all-branches"}, &gitlab.UserInfo{}, true)
+	assert.Contains(t, got, "/gitlab notify add group/proj all-branches")
+	assert.NotContains(t, got, "Webhook Created")
 }
 
 func TestAddWebhookCommandCustomURLRequiresToken(t *testing.T) {

@@ -14,17 +14,17 @@ In the channel:
 /gitlab webhook help
 ```
 
-`subscriptions help` is the feature list. `examples notify` is the setup and the templates. `webhook help` is the GitLab hook side. `add` still replaces the feature list. `jobs,notify,merges` and `*` both contain `notify`, so both open the editor. The merge request feature is `merges`. `merge_request` is rejected.
+`subscriptions help` is the feature list. `examples notify` is the setup and the templates. `notify help` explains how to publish the CI variables. `notify add` publishes them. `webhook help` is the GitLab hook side. `add` still replaces the feature list. `jobs,notify,merges` and `*` both contain `notify`, so both open the editor. The merge request feature is `merges`. `merge_request` is rejected.
 
 ## One-time setup
 
 1. Connect your GitLab account with `/gitlab connect`.
-2. A Maintainer or Owner publishes the job's variables. `notify` has to be its own word. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. `notify` alone does not create a GitLab hook. `notify` limits both variables to protected branches and tags. `notify all-branches` publishes them for every branch. Add an event, such as `PipelineEvents`, when you also want that hook. Running the command again replaces the token.
+2. A Maintainer or Owner publishes the job's variables with `/gitlab notify add`. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. The command does not create a GitLab hook. With no extra word, both variables are limited to protected branches and tags. `all-branches` publishes them for every branch. A GitLab hook, when you want event cards, is a separate `/gitlab webhook add`. Running `notify add` again replaces the token.
 
 ```text
-/gitlab webhook add owner/repo notify
-/gitlab webhook add owner/repo notify PipelineEvents
-/gitlab webhook add top-level-group notify all-branches
+/gitlab notify add owner/repo
+/gitlab notify add top-level-group all-branches
+/gitlab webhook add owner/repo PipelineEvents
 ```
 
 3. In the channel that should receive the report, subscribe the project and open the editor:
@@ -81,7 +81,7 @@ Set two CI/CD variables:
 | Variable | Masked | Value |
 |---|---|---|
 | `MATTERMOST_URL` | no | The webhook URL above. Masked variables cannot contain `/`. |
-| `MATTERMOST_NOTIFY_TOKEN` | yes | The notify token published by `webhook add ... notify`. It is not the Webhook Secret. |
+| `MATTERMOST_NOTIFY_TOKEN` | yes | The notify token published by `notify add`. It is not the Webhook Secret. |
 
 The job sends:
 
@@ -172,12 +172,12 @@ total: 84.2%
 
 The pipeline writes the file in one job and posts it in the next. Do not put `-k` on this curl.
 
-A Maintainer publishes the variables with the webhook command. `notify` alone publishes them for protected branches and tags and does not create a hook. `notify all-branches` publishes them for every branch. Add `PipelineEvents` when the hook should also deliver pipeline events. Omit `notify` and a hook is created with no CI variables. Run it on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running the command again replaces the token.
+A Maintainer publishes the variables with `/gitlab notify add`. With no extra word, they are limited to protected branches and tags and no hook is created. `all-branches` publishes them for every branch. `/gitlab webhook add group/proj PipelineEvents` creates the pipeline hook and does not publish the variables. Run `notify add` on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running `notify add` again replaces the token.
 
 ```text
-/gitlab webhook add group/proj notify
-/gitlab webhook add group/proj notify PipelineEvents
-/gitlab webhook add top-level-group notify all-branches
+/gitlab notify add group/proj
+/gitlab webhook add group/proj PipelineEvents
+/gitlab notify add top-level-group all-branches
 ```
 
 Skip the job when the token is empty. An unprotected branch does not see a protected token.

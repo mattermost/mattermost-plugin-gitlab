@@ -69,9 +69,8 @@ func (p *Plugin) initializeAPI() {
 
 	apiRouter.HandleFunc("/connected", p.attachContext(p.getConnected)).Methods(http.MethodGet)
 
-	apiRouter.HandleFunc("/autocomplete/webhook-add/notify", p.checkAuth(p.autocompleteWebhookAddNotify, ResponseTypeJSON)).Methods(http.MethodGet)
-	apiRouter.HandleFunc("/autocomplete/webhook-add/all-branches", p.checkAuth(p.autocompleteWebhookAddAllBranches, ResponseTypeJSON)).Methods(http.MethodGet)
 	apiRouter.HandleFunc("/autocomplete/webhook-add/events", p.checkAuth(p.autocompleteWebhookAddEvents, ResponseTypeJSON)).Methods(http.MethodGet)
+	apiRouter.HandleFunc("/autocomplete/notify-add/all-branches", p.checkAuth(p.autocompleteNotifyAllBranches, ResponseTypeJSON)).Methods(http.MethodGet)
 
 	apiRouter.HandleFunc("/user", p.checkAuth(p.attachContext(p.getGitlabUser), ResponseTypeJSON)).Methods(http.MethodPost)
 	apiRouter.HandleFunc("/todo", p.checkAuth(p.attachUserContext(p.postToDo), ResponseTypeJSON)).Methods(http.MethodPost)

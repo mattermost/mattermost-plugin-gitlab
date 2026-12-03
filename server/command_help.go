@@ -42,7 +42,7 @@ Any list that contains the token ` + "`notify`" + ` opens the notify editor. ` +
 * ` + "`deployments`" + `: deployment status. The message command edits that card.
 * ` + "`releases`" + `: release events. The message command edits that card. Release events have no user field.
 * ` + "`pull_reviews`" + `: accepted as a feature name. This plugin does not post a channel card from it. Review requests and approvals are direct messages to the people on the merge request, and those messages do not check this feature.
-* ` + "`notify`" + `: a CI job writes the post and sends it to the plugin webhook. This is not a GitLab hook event. ` + "`/gitlab webhook add owner/repo notify`" + ` publishes the URL and the notify token that job uses. The post is written as the GitLab bot, and the bot joins the channel so Mattermost will accept that post.
+* ` + "`notify`" + `: a CI job writes the post and sends it to the plugin webhook. This is not a GitLab hook event. ` + "`/gitlab notify add owner/repo`" + ` publishes the URL and the notify token that job uses. The post is written as the GitLab bot, and the bot joins the channel so Mattermost will accept that post.
 * ` + "`label:\"bug\"`" + `: only for ` + "`merges`" + ` or ` + "`issues`" + `. The label must already exist on the project or group. Example: ` + "`merges,issues,label:\"bug\"`" + `.
 
 Features other than a notify-only list need a GitLab hook. The GitLab bot joins the channel for those features and for notify, because both kinds of post use the bot. Create the hook with ` + "`/gitlab webhook add owner/repo`" + `.
@@ -60,14 +60,14 @@ func subscriptionExamplesText(notifyOnly bool) string {
 Notify is a CI job posting its own message. It is not the jobs status card.
 
 1. Connect with ` + "`/gitlab connect`" + `.
-2. A Maintainer or Owner runs ` + "`notify`" + ` as its own word. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` (a notify token for that path) and does not create a hook. Both variables are limited to protected branches and tags. The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`notify all-branches`" + ` publishes both variables for every branch. Running the command again replaces the token. Without the word ` + "`notify`" + `, the hook is created and no CI variables are written.
+2. A Maintainer or Owner runs ` + "`/gitlab notify add`" + `. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` (a notify token for that path). It does not create a hook. Both variables are limited to protected branches and tags. The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`all-branches`" + ` publishes both variables for every branch. Running ` + "`notify add`" + ` again replaces the token.
 
 ` + "```" + `
-/gitlab webhook add owner/repo notify
-/gitlab webhook add top-level-group notify all-branches
+/gitlab notify add owner/repo
+/gitlab notify add top-level-group all-branches
 ` + "```" + `
 
-` + "`notify`" + ` and an event name are separate words. ` + "`notify`" + ` alone publishes the variables and creates no hook. ` + "`notify PipelineEvents`" + ` is one pipeline hook, plus the CI variables. ` + "`notify,PipelineEvents`" + ` is one word and does not publish the variables. A command that names an event creates another hook. It does not change a hook that is already there.
+Event cards are a separate command. ` + "`/gitlab webhook add owner/repo PipelineEvents`" + ` creates one pipeline hook and does not publish these variables. Each ` + "`webhook add`" + ` creates another hook. It does not change a hook that is already there.
 
 3. In the channel, subscribe and open the editor:
 
@@ -226,21 +226,11 @@ https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/we
 
 The token defaults to **Webhook Secret** in the plugin settings. A custom URL requires you to pass a token as the last argument.
 
-A hook delivers GitLab events. It does not send a notify post. ` + "`notify`" + ` by itself publishes the CI variables and does not create a hook, so it does not subscribe to pushes, tags, comments, or the other events. Add an event as its own word, such as ` + "`PipelineEvents`" + `, when you also want that hook. Add ` + "`all-branches`" + ` after notify when every branch should see the token. Without ` + "`notify`" + `, no CI variables are written. Running the command again replaces the token.
-
-` + "```" + `
-/gitlab webhook add group/proj notify
-/gitlab webhook add group/proj notify PipelineEvents
-/gitlab webhook add top-level-group notify all-branches
-` + "```" + `
-
-A group command passes both variables to child projects. A project command writes them on that project only. The CI token posts notify for that path. It is not the Webhook Secret, and it cannot forge hook events. The channel still needs a subscription that includes ` + "`notify`" + `. Skip the job when ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is empty.
-
-A notify job calls the plugin URL with ` + "`X-Gitlab-Token`" + ` set to ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` and with no ` + "`X-Gitlab-Event`" + ` header. ` + "`MATTERMOST_URL`" + ` is that full URL.
+A hook delivers GitLab events. It does not publish notify variables and it does not send a notify post. ` + "`/gitlab notify add owner/repo`" + ` publishes the CI variables. ` + "`/gitlab notify help`" + ` describes that command.
 
 ###### Options
 
-* ` + "`*`" + `: every event below, SSL verification on. Without ` + "`notify`" + `, omitting the options does the same thing. ` + "`notify`" + ` alone does not create a hook.
+* ` + "`*`" + `: every event below, SSL verification on. Omitting the options does the same thing.
 * ` + "`*noSSL`" + `: every event, SSL verification off. GitLab will not check the Mattermost certificate. Use that only when the certificate is one GitLab cannot verify.
 * ` + "`SSLverification`" + `: turn certificate checks on when you are listing events yourself.
 * ` + "`PushEvents`" + `: pushes. Subscription feature: ` + "`pushes`" + `.
@@ -258,6 +248,29 @@ A notify job calls the plugin URL with ` + "`X-Gitlab-Token`" + ` set to ` + "`M
 
 The channel still needs a matching subscription. A hook with ` + "`JobEvents`" + ` and no ` + "`jobs`" + ` subscription produces no card.
 
-` + "`/gitlab subscriptions help`" + ` describes the channel side. ` + "`/gitlab subscriptions examples notify`" + ` is the CI post setup.
+` + "`/gitlab subscriptions help`" + ` describes the channel side. ` + "`/gitlab notify help`" + ` is the CI variable command. ` + "`/gitlab subscriptions examples notify`" + ` is the CI post setup.
+`)
+}
+
+func notifyHelpText() string {
+	return strings.TrimSpace(`
+###### Notify variables
+
+` + "`/gitlab notify add owner/repo`" + ` publishes ` + "`MATTERMOST_URL`" + ` and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` on that GitLab project or group. It does not create a GitLab hook. You need Maintainer or Owner on that project or group.
+
+Both variables are limited to protected branches and tags. ` + "`all-branches`" + ` publishes them for every branch, including feature branches.
+
+` + "```" + `
+/gitlab notify add owner/repo
+/gitlab notify add top-level-group all-branches
+` + "```" + `
+
+A group path is inherited by projects and subgroups unless inheritance is turned off. A project path writes that project only. Running the command again replaces the token. The previous token stops working.
+
+` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is a notify token for that path. It is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. The job posts to ` + "`MATTERMOST_URL`" + ` with ` + "`X-Gitlab-Token`" + ` set to the notify token and with no ` + "`X-Gitlab-Event`" + ` header.
+
+The channel still needs a subscription that includes ` + "`notify`" + `. Skip the job when ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is empty.
+
+GitLab event cards are a separate command. ` + "`/gitlab webhook add owner/repo PipelineEvents`" + ` creates the hook and does not publish these variables.
 `)
 }

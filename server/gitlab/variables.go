@@ -71,7 +71,7 @@ func (g *gitlab) UpsertProjectCIVariable(ctx context.Context, _ *UserInfo, token
 }
 
 // upsertCIVariable updates a variable that already exists. A missing key is created.
-// Running webhook add again refreshes the URL and the protected flag without a second token.
+// Running notify add again writes a new token and refreshes the URL and the protected flag.
 func upsertCIVariable(get, create, update ciVariableAPI) error {
 	resp, err := get()
 	if err != nil {

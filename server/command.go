@@ -56,10 +56,9 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
   * |setting| can be "notifications" or "reminders"
   * |value| can be "on" or "off"
 * |/gitlab webhook list [owner]/repo| - Will list associated group or project hooks.
-* |/gitlab webhook add owner[/repo] [notify] [all-branches] [options] [url] [token]|
-  * |notify| publishes MATTERMOST_URL and a notify-only CI token for protected branches and tags. It does not create a hook. |all-branches| after it publishes them for every branch. Add an event, such as PipelineEvents, when you also want that hook. Omit notify and no CI variables are written. Running it again replaces the token.
+* |/gitlab webhook add owner[/repo] [options] [url] [token]|
   * |options| is a comma-delimited list of one or more the following:
-	 * |*| - or, when notify is not used, missing defaults to all with SSL verification enabled
+	 * |*| - or missing defaults to all with SSL verification enabled
 	 * *noSSL - all triggers with SSL verification not enabled.
 	 * PushEvents
 	 * TagPushEvents
@@ -77,6 +76,8 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
   * |url| is the URL that will be called when triggered. Defaults to this plugins URL
   * |token| Secret token. Required when |url| is set to a custom URL. Defaults to secret token used in plugin's settings when using this plugins URL.
 * |/gitlab webhook help| - What each hook option delivers, and how that lines up with a subscription feature
+* |/gitlab notify add owner[/repo] [all-branches]| - Publish MATTERMOST_URL and a notify token for a CI job. Does not create a GitLab hook. |all-branches| publishes them for every branch. Leave it out for protected branches and tags. Running it again replaces the token.
+* |/gitlab notify help| - How the CI job posts a report
 * |/gitlab about| - Display build information about the plugin
 `
 
@@ -124,7 +125,7 @@ func (p *Plugin) getCommand(config *configuration) (*model.Command, error) {
 	return &model.Command{
 		Trigger:              "gitlab",
 		AutoComplete:         true,
-		AutoCompleteDesc:     "Available commands: connect, disconnect, instance, todo, subscriptions, me, pipelines, settings, webhook, setup, help, about",
+		AutoCompleteDesc:     "Available commands: connect, disconnect, instance, todo, subscriptions, me, pipelines, settings, webhook, notify, setup, help, about",
 		AutoCompleteHint:     "[command]",
 		AutocompleteData:     p.getAutocompleteData(config),
 		AutocompleteIconData: iconData,
@@ -213,6 +214,7 @@ func (p *Plugin) ExecuteCommand(c *plugin.Context, args *model.CommandArgs) (res
 		"me":            p.handleMe,
 		"settings":      p.handleSettings,
 		"webhook":       p.handleWebhookHandler,
+		"notify":        p.handleNotify,
 		"pipelines":     p.handlePipelines,
 	}
 	if handler, ok := authenticatedHandlers[action]; ok {
@@ -657,40 +659,52 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 		if len(parameters) < 2 {
 			return unknownActionMessage
 		}
+		if moved := notifyMovedFromWebhook(parameters); moved != "" {
+			return moved
+		}
 
 		siteURL := getSiteURL(p.client)
 		if siteURL == "" {
 			return newWebhookEmptySiteURLmessage
 		}
+		if len(parameters) > 5 {
+			return unknownActionMessage
+		}
 
-		parsed, parseErr := parseWebhookAddArgs(parameters[2:])
-		if parseErr != "" {
-			return parseErr
+		var triggers, hookURL, hookToken string
+		if len(parameters) > 2 {
+			triggers = parameters[2]
+		}
+		if len(parameters) > 3 {
+			hookURL = parameters[3]
+		}
+		if len(parameters) > 4 {
+			hookToken = parameters[4]
 		}
 
 		defaultURL := fmt.Sprintf("%v/%s", siteURL, inboundWebhookURL)
 		urlPath := defaultURL
-		if parsed.url != "" {
-			urlPath = parsed.url
+		if hookURL != "" {
+			urlPath = hookURL
 		}
 
 		// See MM-71596
 		if strings.TrimSuffix(urlPath, "/") == defaultURL {
 			urlPath = defaultURL
-		} else if parsed.hookToken == "" {
+		} else if hookToken == "" {
 			return customWebhookURLTokenRequiredMessage
 		}
 
 		// default to all triggers unless specified
 		triggersCsv := "*"
-		if parsed.triggers != "" {
-			triggersCsv = parsed.triggers
+		if triggers != "" {
+			triggersCsv = triggers
 		}
 		hookOptions := parseTriggers(triggersCsv)
 		hookOptions.URL = urlPath
 
-		if parsed.hookToken != "" {
-			hookOptions.Token = parsed.hookToken
+		if hookToken != "" {
+			hookOptions.Token = hookToken
 		} else {
 			hookOptions.Token = p.getConfiguration().WebhookSecret
 		}
@@ -711,19 +725,6 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 		}
 
 		resolvedNamespace := namespaceFromGroupAndProject(group, project)
-
-		// notify with no event publishes the job variables and does not open a hook.
-		// A missing event list is every event only when notify is not part of the command.
-		if parsed.notify && parsed.triggers == "" {
-			if err := p.isNamespaceAllowed(resolvedNamespace); err != nil {
-				return err.Error()
-			}
-			note, publishErr := p.publishNotifyCIVariables(ctx, info, group, project, defaultURL, parsed.protected)
-			if publishErr != nil {
-				return "Notify CI variables were not set: " + publishErr.Error()
-			}
-			return "No GitLab hook was created. notify is only the CI job report, so this does not subscribe to pushes, tags, comments, issues, or pipelines. Add an event as its own word, such as PipelineEvents, when you also want that hook.\n" + note
-		}
 
 		auditRec := plugin.MakeAuditRecord("addWebhook", model.AuditStatusFail)
 		defer p.API.LogAuditRec(auditRec)
@@ -757,16 +758,7 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			URL:    newWebhook.URL,
 			Scope:  newWebhook.Scope.String(),
 		})
-		message := fmt.Sprintf("Webhook Created:\n%s", newWebhook.String())
-		if !parsed.notify {
-			return message
-		}
-		// The hook keeps the Webhook Secret. The CI token is a different value and only posts notify.
-		note, publishErr := p.publishNotifyCIVariables(ctx, info, group, project, defaultURL, parsed.protected)
-		if publishErr != nil {
-			return message + "\nWebhook created, but notify CI variables were not set: " + publishErr.Error()
-		}
-		return message + "\n" + note
+		return fmt.Sprintf("Webhook Created:\n%s", newWebhook.String())
 
 	default:
 		return fmt.Sprintf("Unknown webhook command: %s", subCommand)
@@ -1438,12 +1430,9 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	webhookList.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
 	webhook.AddCommand(webhookList)
 
-	webhookAdd := model.NewAutocompleteData(commandAdd, "owner/[repo] [notify] [all-branches] [options] [url] [token]", "Add a project or group webhook")
+	webhookAdd := model.NewAutocompleteData(commandAdd, "owner/[repo] [options] [url] [token]", "Add a project or group webhook")
 	webhookAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	// notify is static. all-branches is loaded from the plugin so it is omitted until notify is already typed.
-	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/notify", false)
-	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/all-branches", false)
-	// Loaded from the plugin so the event list closes once notify, *, or *noSSL is finished.
+	// Loaded from the plugin so the event list closes once * or *noSSL is finished.
 	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/events", true)
 	webhookAdd.AddTextArgument("Where GitLab sends the hook. Leave this out to use this plugin's webhook URL. Set it only to send the hook somewhere else.", "[url]", "")
 	webhookAdd.AddTextArgument("Secret sent with a custom URL. Required only when the URL above is not this plugin.", "[token]", "")
@@ -1451,6 +1440,14 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	webhook.AddCommand(model.NewAutocompleteData("help", "", "What each webhook option delivers, and how it lines up with a subscription"))
 
 	gitlab.AddCommand(webhook)
+
+	notify := model.NewAutocompleteData("notify", "[command]", "Publish the CI variables a job uses to post a report")
+	notifyAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [all-branches]", "Publish MATTERMOST_URL and a notify token. Does not create a GitLab hook.")
+	notifyAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
+	notifyAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/notify-add/all-branches", false)
+	notify.AddCommand(notifyAdd)
+	notify.AddCommand(model.NewAutocompleteData("help", "", "How a CI job posts a report, and how that differs from a GitLab hook"))
+	gitlab.AddCommand(notify)
 
 	setup := model.NewAutocompleteData("setup", "[command]", "Available commands: oauth, webhook, announcement")
 	setup.RoleID = model.SystemAdminRoleId

@@ -102,6 +102,27 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 	assert.Equal(t, "bot-id", created.UserId)
 }
 
+func TestApplyNotifyTemplateFillsTextFromTheRequest(t *testing.T) {
+	sub := &subscription.Subscription{
+		NotifyMessages: []subscription.JobMessage{{
+			Title:    subscription.DefaultJobMessageTitle,
+			Template: "Report: {{text}}",
+		}},
+	}
+	req := &notifyRequest{Message: subscription.DefaultJobMessageTitle, Text: "hello"}
+	require.NoError(t, applyNotifyTemplate(sub, req))
+	assert.Equal(t, "Report: hello", req.Text)
+
+	explicit := &notifyRequest{
+		Message: subscription.DefaultJobMessageTitle,
+		Text:    "hello",
+		Values:  map[string]string{"text": "from-values"},
+	}
+	require.NoError(t, applyNotifyTemplate(sub, explicit))
+	assert.Equal(t, "Report: from-values", explicit.Text)
+	assert.Equal(t, "from-values", explicit.Values["text"])
+}
+
 func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 	repository := "group/proj"
 	channelID := "channel-id"

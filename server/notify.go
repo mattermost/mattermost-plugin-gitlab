@@ -304,6 +304,28 @@ func copyNotifyRequest(req *notifyRequest) *notifyRequest {
 	return &next
 }
 
+// notifyTemplateValues supplies {{text}} from the top-level text field when the
+// job did not also send values.text. An explicit values.text wins.
+func notifyTemplateValues(req *notifyRequest) map[string]string {
+	if req == nil {
+		return nil
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return req.Values
+	}
+	if req.Values != nil {
+		if _, exists := req.Values["text"]; exists {
+			return req.Values
+		}
+	}
+	values := maps.Clone(req.Values)
+	if values == nil {
+		values = map[string]string{}
+	}
+	values["text"] = req.Text
+	return values
+}
+
 func applyNotifyTemplate(sub *subscription.Subscription, req *notifyRequest) error {
 	title := strings.TrimSpace(req.Message)
 	if title == "" {
@@ -324,7 +346,7 @@ func applyNotifyTemplate(sub *subscription.Subscription, req *notifyRequest) err
 	if tmpl == "" {
 		return errors.Errorf("no notify message named %q", title)
 	}
-	rendered := strings.TrimSpace(subscription.Render(tmpl, req.Values))
+	rendered := strings.TrimSpace(subscription.Render(tmpl, notifyTemplateValues(req)))
 	if rendered != "" {
 		req.Text = rendered
 	}

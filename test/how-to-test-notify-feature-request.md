@@ -34,15 +34,15 @@ The notify token rejects a body that includes `X-Gitlab-Event`. The response is 
 ## Setup
 
 1. Connect: `/gitlab connect`.
-2. Publish the variables. `notify` is its own word.
+2. Publish the variables with the notify command. This does not create a GitLab hook.
 
 ```text
-/gitlab webhook add owner/repo notify
+/gitlab notify add owner/repo
 ```
 
-The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `notify` alone does not subscribe to pushes, tags, comments, or other hook events. Add an event as its own word, such as `PipelineEvents`, when you also want that hook. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
+The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
 
-`notify` marks both variables protected. Jobs on unprotected branches cannot see them. `notify all-branches` publishes them for every branch.
+`notify add` with no extra word marks both variables protected. Jobs on unprotected branches cannot see them. `notify add owner/repo all-branches` publishes them for every branch. A hook, when the test wants event cards, is `/gitlab webhook add owner/repo` with the event names.
 
 3. In the channel that should receive the post:
 
@@ -130,13 +130,14 @@ This is not the notify post. Header `X-Gitlab-Event: Pipeline Hook`. Token is th
 The channel subscription needs `pipeline`. The hook needs `PipelineEvents`. Naming `PipelineEvents` leaves certificate checking off. `*` turns certificate checking on and listens for every event, and it is still one hook.
 
 ```text
-/gitlab webhook add owner/repo notify PipelineEvents
+/gitlab notify add owner/repo
+/gitlab webhook add owner/repo PipelineEvents
 /gitlab subscriptions add owner/repo notify,pipeline
 ```
 
 A successful local pipeline curl posts one stock sentence, for example `Pipeline by root success for ...`, plus a `View Pipeline` link. The link uses the `id` in the JSON. It is not the notify template.
 
-`notify,PipelineEvents` as one comma-separated word does not publish the CI variables. Only the event name `PipelineEvents` is recognized inside that word.
+`webhook add` does not publish the CI variables. `notify add` does not create the hook. Run both commands when the test needs the stock card and the job report.
 
 ## GitLab project that trusts the certificate
 
@@ -151,17 +152,18 @@ A gitlab.com shared runner trusts public CAs. It does not trust a private CA, an
 
 ### Hook with certificate checking on
 
-`notify` stays its own word. The event list is the next word. This is one hook for pipelines, certificate checking on, plus the CI variables:
+Publish the variables, then create one pipeline hook with certificate checking on:
 
 ```text
-/gitlab webhook add owner/repo notify PipelineEvents,SSLverification
+/gitlab notify add owner/repo
+/gitlab webhook add owner/repo PipelineEvents,SSLverification
 /gitlab subscriptions add owner/repo notify,pipeline
 ```
 
-`*` is the same certificate check for every event, still one hook:
+`*` is the same certificate check for every event, still one hook, and it still does not publish the variables:
 
 ```text
-/gitlab webhook add owner/repo notify *
+/gitlab webhook add owner/repo *
 ```
 
 Each `webhook add` creates another hook. Remove older hooks for this test so one pipeline does not post the same card twice. In GitLab, the hook's SSL verification checkbox is on.
@@ -217,11 +219,11 @@ Push the branch, or run a pipeline on it. The job log has to show `200` and `{"o
 - The Coverage Report card from the job: heading `Coverage 84.2%` or whatever `total:` printed, the package line, and the file under the heading. The author is the GitLab bot.
 - The stock pipeline card from the hook, once for each pipeline status the plugin posts (`running`, `success`, or `failed`). That card is not the Coverage Report template.
 
-`CI_PROJECT_PATH` has to equal the subscribed path. `message` has to equal the saved title. An empty `MATTERMOST_NOTIFY_TOKEN` skips `notify-coverage` because of the rule, and the pipeline can still be green. That is what an unprotected branch does when the variables were published with `notify`. `notify all-branches` makes the token visible on every branch.
+`CI_PROJECT_PATH` has to equal the subscribed path. `message` has to equal the saved title. An empty `MATTERMOST_NOTIFY_TOKEN` skips `notify-coverage` because of the rule, and the pipeline can still be green. That is what an unprotected branch does when the variables were published with `notify add`. `notify add owner/repo all-branches` makes the token visible on every branch.
 
 ## Cleanup notes
 
 - Deleting the Mattermost post does not change the subscription or the hook.
 - Running `webhook add` again creates another hook. GitLab will deliver an event once per matching hook, so the channel can show duplicate cards.
 - `webhook list owner/repo` shows the hooks. Remove extras in GitLab when a test should have one delivery.
-- Re-running `webhook add ... notify` with no event name replaces the notify token and does not create a hook. Naming an event, such as `PipelineEvents`, still creates another hook.
+- Re-running `notify add` replaces the notify token and does not create a hook. `webhook add` is what creates another hook.
