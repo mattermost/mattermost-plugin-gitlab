@@ -1043,19 +1043,20 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 	var hasHook bool
 	hasHookError := false
 	// A notify-only subscription has nothing for GitLab to deliver.
-	if featuresNeedGitLabHook(features) && project != "" {
+	switch {
+	case featuresNeedGitLabHook(features) && project != "":
 		hasHook, err = p.HasProjectHook(ctx, info, namespace, project)
 		if err != nil {
 			p.client.Log.Debug("Unable to fetch project webhook data", "Error", err.Error())
 			hasHookError = true
 		}
-	} else if featuresNeedGitLabHook(features) {
+	case featuresNeedGitLabHook(features):
 		hasHook, err = p.HasGroupHook(ctx, info, namespace)
 		if err != nil {
 			p.client.Log.Debug("Unable to fetch group webhook data", "Error", err.Error())
 			hasHookError = true
 		}
-	} else {
+	default:
 		hasHook = true
 	}
 
@@ -1083,8 +1084,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 
 	repository := fullPathFromNamespaceAndProject(namespace, project)
 	shown := strings.Trim(repository, "/")
-	switch {
-	case probe.HasFeature(subscription.TemplateNotify):
+	if probe.HasFeature(subscription.TemplateNotify) {
 		sub, findErr := p.findChannelSubscription(channelID, repository)
 		if findErr != nil {
 			p.client.Log.Warn("subscribed, but could not open the notify message dialog", "err", findErr.Error())

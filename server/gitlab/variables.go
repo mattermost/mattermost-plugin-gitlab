@@ -102,7 +102,7 @@ func groupVariableCreate(variable CIVariable) *internGitlab.CreateGroupVariableO
 		EnvironmentScope: &env,
 		Masked:           &variable.Masked,
 		Protected:        &variable.Protected,
-		Raw:              boolPtr(true),
+		Raw:              new(true),
 		VariableType:     &variableType,
 	}
 }
@@ -129,7 +129,7 @@ func groupVariableUpdate(variable CIVariable) *internGitlab.UpdateGroupVariableO
 		EnvironmentScope: &env,
 		Masked:           &variable.Masked,
 		Protected:        &variable.Protected,
-		Raw:              boolPtr(true),
+		Raw:              new(true),
 		VariableType:     &variableType,
 	}
 }
@@ -144,7 +144,7 @@ func projectVariableCreate(variable CIVariable) *internGitlab.CreateProjectVaria
 		EnvironmentScope: &env,
 		Masked:           &variable.Masked,
 		Protected:        &variable.Protected,
-		Raw:              boolPtr(true),
+		Raw:              new(true),
 		VariableType:     &variableType,
 	}
 }
@@ -159,11 +159,7 @@ func projectVariableUpdate(variable CIVariable) *internGitlab.UpdateProjectVaria
 		Filter:           wildcardVariableFilter(),
 		Masked:           &variable.Masked,
 		Protected:        &variable.Protected,
-		Raw:              boolPtr(true),
+		Raw:              new(true),
 		VariableType:     &variableType,
 	}
-}
-
-func boolPtr(v bool) *bool {
-	return &v
 }

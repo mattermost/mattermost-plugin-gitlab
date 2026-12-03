@@ -52,22 +52,29 @@ type webhookAddArgs struct {
 func parseWebhookAddArgs(args []string) (webhookAddArgs, string) {
 	var out webhookAddArgs
 	rest := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		if strings.EqualFold(args[i], "notify") {
-			out.notify = true
-			out.protected = true
-			if i+1 < len(args) {
-				switch strings.ToLower(args[i+1]) {
-				case "all-branches":
-					out.protected = false
-					i++
-				case "protected":
-					i++
-				}
-			}
+	skipNext := false
+	for i, word := range args {
+		if skipNext {
+			skipNext = false
 			continue
 		}
-		rest = append(rest, args[i])
+		if !strings.EqualFold(word, "notify") {
+			rest = append(rest, word)
+			continue
+		}
+		out.notify = true
+		out.protected = true
+		next := args[i+1:]
+		if len(next) == 0 {
+			continue
+		}
+		switch strings.ToLower(next[0]) {
+		case "all-branches":
+			out.protected = false
+			skipNext = true
+		case "protected":
+			skipNext = true
+		}
 	}
 	if len(rest) > 3 {
 		return webhookAddArgs{}, unknownActionMessage

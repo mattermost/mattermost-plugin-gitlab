@@ -170,7 +170,8 @@ func (p *Plugin) saveMessageTemplate(c *UserContext, w http.ResponseWriter, r *h
 		p.writeAPIError(w, &APIErrorResponse{Message: "templates are available for pipeline, deployments, releases, and notify", StatusCode: http.StatusBadRequest})
 		return
 	}
-	if body.Feature == subscription.TemplateNotify {
+	switch {
+	case body.Feature == subscription.TemplateNotify:
 		for i := range body.Messages {
 			body.Messages[i].Title = strings.TrimSpace(body.Messages[i].Title)
 		}
@@ -183,12 +184,12 @@ func (p *Plugin) saveMessageTemplate(c *UserContext, w http.ResponseWriter, r *h
 		} else {
 			body.Clear = true
 		}
-	} else if !body.Clear && strings.TrimSpace(body.Template) != "" {
+	case !body.Clear && strings.TrimSpace(body.Template) != "":
 		if err := subscription.ValidateTemplate(body.Feature, body.Template); err != nil {
 			p.writeAPIError(w, &APIErrorResponse{Message: err.Error(), StatusCode: http.StatusBadRequest})
 			return
 		}
-	} else {
+	default:
 		body.Clear = true
 	}
 

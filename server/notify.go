@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -298,10 +299,7 @@ func copyNotifyRequest(req *notifyRequest) *notifyRequest {
 		next.Attachments = append([]notifyAttachment(nil), req.Attachments...)
 	}
 	if len(req.Values) > 0 {
-		next.Values = make(map[string]string, len(req.Values))
-		for key, value := range req.Values {
-			next.Values[key] = value
-		}
+		next.Values = maps.Clone(req.Values)
 	}
 	return &next
 }
@@ -370,7 +368,7 @@ func notifyPost(botUserID, channelID string, req *notifyRequest) (*model.Post, i
 	}
 
 	parts := []string{req.Text}
-	attachments := make([]*model.SlackAttachment, 0, len(req.Attachments))
+	attachments := make([]*model.MessageAttachment, 0, len(req.Attachments))
 	for _, attachment := range req.Attachments {
 		if len(attachment.Fields) > notifyMaxFields {
 			return nil, 0, errors.New("too many attachment fields")
@@ -379,16 +377,16 @@ func notifyPost(botUserID, channelID string, req *notifyRequest) (*model.Post, i
 			return nil, 0, errors.New("invalid attachment color")
 		}
 		parts = append(parts, attachment.Text, attachment.Pretext, attachment.Title)
-		fields := make([]*model.SlackAttachmentField, 0, len(attachment.Fields))
+		fields := make([]*model.MessageAttachmentField, 0, len(attachment.Fields))
 		for _, field := range attachment.Fields {
 			parts = append(parts, field.Title, field.Value)
-			fields = append(fields, &model.SlackAttachmentField{
+			fields = append(fields, &model.MessageAttachmentField{
 				Title: field.Title,
 				Value: field.Value,
 				Short: model.SlackCompatibleBool(field.Short),
 			})
 		}
-		attachments = append(attachments, &model.SlackAttachment{
+		attachments = append(attachments, &model.MessageAttachment{
 			Text:    attachment.Text,
 			Color:   attachment.Color,
 			Pretext: attachment.Pretext,
@@ -459,10 +457,7 @@ func (p *Plugin) allowNotify(hash string) bool {
 	state.Count++
 	// Expire with the window that already started. Setting no expiry on later
 	// writes cleared the minute and left the project blocked at the cap.
-	remain := notifyRateWindow - time.Duration(now-state.Start)*time.Millisecond
-	if remain < time.Second {
-		remain = time.Second
-	}
+	remain := max(notifyRateWindow-time.Duration(now-state.Start)*time.Millisecond, time.Second)
 	if _, err := p.client.KV.Set(key, state, pluginapi.SetExpiry(remain)); err != nil {
 		p.client.Log.Warn("notify rate limit write failed", "err", err.Error())
 	}
