@@ -26,7 +26,7 @@ In-product help:
 
 | Request | Header | Token | What gets posted |
 |---|---|---|---|
-| Notify | no `X-Gitlab-Event` | `GITLAB_WEBHOOK_SECRET` from the project or group, or the System Console Webhook Secret on a local curl | One saved notify template, or the raw `text` when `message` is omitted |
+| Notify | no `X-Gitlab-Event` | `MATTERMOST_NOTIFY_TOKEN` from the project or group, or the System Console Webhook Secret on a local curl | One saved notify template, or the raw `text` when `message` is omitted |
 | Pipeline, job, issue, merge request | `X-Gitlab-Event` set to the GitLab event name | System Console Webhook Secret only | The stock card for that event |
 
 The notify token rejects a body that includes `X-Gitlab-Event`. The response is `401` and `Not authorized`. Do not send `Authorization: Bearer`. The plugin ignores it.
@@ -40,9 +40,9 @@ The notify token rejects a body that includes `X-Gitlab-Event`. The response is 
 /gitlab webhook add owner/repo notify
 ```
 
-The reply names `MATTERMOST_URL` and `GITLAB_WEBHOOK_SECRET`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `GITLAB_WEBHOOK_SECRET` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
+The reply names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
 
-`notify protected` marks both variables protected. Jobs on unprotected branches cannot see them. Use that only when the protected branches are the ones that should post.
+`notify` marks both variables protected. Jobs on unprotected branches cannot see them. `notify all-branches` publishes them for every branch.
 
 3. In the channel that should receive the post:
 
@@ -74,7 +74,7 @@ PROJECT="owner/repo"
 ENCODED="owner%2Frepo"
 
 MATTERMOST_URL="$(glab api "projects/${ENCODED}/variables/MATTERMOST_URL" | jq -r .value)"
-GITLAB_WEBHOOK_SECRET="$(glab api "projects/${ENCODED}/variables/GITLAB_WEBHOOK_SECRET" | jq -r .value)"
+MATTERMOST_NOTIFY_TOKEN="$(glab api "projects/${ENCODED}/variables/MATTERMOST_NOTIFY_TOKEN" | jq -r .value)"
 
 printf '%s\n' 'server/notify.go:87.4%' 'server/command.go:81.0%' 'total: 84.2%' > coverage.txt
 
@@ -87,7 +87,7 @@ jq -n \
   > /tmp/notify-coverage.json
 
 curl -sS -D - -o /tmp/notify-body.txt -X POST \
-  -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" \
+  -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
   -H "Content-Type: application/json" \
   --data-binary @/tmp/notify-coverage.json \
   "${MATTERMOST_URL}"
@@ -195,7 +195,7 @@ notify-coverage:
       artifacts: true
   image: alpine:3.20
   rules:
-    - if: $GITLAB_WEBHOOK_SECRET
+    - if: $MATTERMOST_NOTIFY_TOKEN
   before_script:
     - apk add --no-cache curl jq
   script:
@@ -204,7 +204,7 @@ notify-coverage:
       test "${code}" = "401"
       COVERAGE="$(awk '/^total:/ {print $NF}' coverage.txt)"
       MM_POST_DATA="$(jq -n --rawfile attachment_text coverage.txt --arg project "$CI_PROJECT_PATH" --arg coverage "$COVERAGE" --arg package server '{project:$project,message:"Coverage Report",icon_emoji:":bar_chart:",values:{coverage:$coverage,package:$package,attachment_text:$attachment_text}}')"
-      code="$(curl --silent --show-error -o /tmp/notify-body.txt -w "%{http_code}" -X POST -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" -H "Content-Type: application/json" -d "${MM_POST_DATA}" "${MATTERMOST_URL}")"
+      code="$(curl --silent --show-error -o /tmp/notify-body.txt -w "%{http_code}" -X POST -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" -H "Content-Type: application/json" -d "${MM_POST_DATA}" "${MATTERMOST_URL}")"
       echo "notify http:${code}"
       cat /tmp/notify-body.txt
       test "${code}" = "200"
@@ -217,7 +217,7 @@ Push the branch, or run a pipeline on it. The job log has to show `200` and `{"o
 - The Coverage Report card from the job: heading `Coverage 84.2%` or whatever `total:` printed, the package line, and the file under the heading. The author is the GitLab bot.
 - The stock pipeline card from the hook, once for each pipeline status the plugin posts (`running`, `success`, or `failed`). That card is not the Coverage Report template.
 
-`CI_PROJECT_PATH` has to equal the subscribed path. `message` has to equal the saved title. An empty `GITLAB_WEBHOOK_SECRET` skips `notify-coverage` because of the rule, and the pipeline can still be green. That is what an unprotected branch does when the variables were published with `notify protected`.
+`CI_PROJECT_PATH` has to equal the subscribed path. `message` has to equal the saved title. An empty `MATTERMOST_NOTIFY_TOKEN` skips `notify-coverage` because of the rule, and the pipeline can still be green. That is what an unprotected branch does when the variables were published with `notify`. `notify all-branches` makes the token visible on every branch.
 
 ## Cleanup notes
 

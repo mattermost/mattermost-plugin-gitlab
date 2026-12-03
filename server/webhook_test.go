@@ -184,6 +184,24 @@ func TestHandleWebhookNotifyTokenDoesNotAuthorizeHookEvents(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, insideResp.Result().StatusCode)
 }
 
+func TestHandleWebhookLimitsUntrustedBody(t *testing.T) {
+	p := &Plugin{configuration: &configuration{WebhookSecret: "secret"}}
+	big := bytes.Repeat([]byte("a"), int(notifyMaxBodyBytes)+1)
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(big))
+	req.Header.Set("X-Gitlab-Token", "not-the-secret")
+	recorder := httptest.NewRecorder()
+	p.handleWebhook(recorder, req)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Result().StatusCode)
+
+	eventReq := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(big))
+	eventReq.Header.Set("X-Gitlab-Token", "not-the-secret")
+	eventReq.Header.Set("X-Gitlab-Event", "Pipeline Hook")
+	eventRecorder := httptest.NewRecorder()
+	p.handleWebhook(eventRecorder, eventReq)
+	assert.Equal(t, http.StatusUnauthorized, eventRecorder.Result().StatusCode)
+}
+
 func TestProjectInNotifyScope(t *testing.T) {
 	assert.True(t, projectInNotifyScope("group/proj", "group"))
 	assert.True(t, projectInNotifyScope("group/sub/proj", "group"))

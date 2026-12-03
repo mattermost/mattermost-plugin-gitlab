@@ -60,11 +60,11 @@ func subscriptionExamplesText(notifyOnly bool) string {
 Notify is a CI job posting its own message. It is not the jobs status card.
 
 1. Connect with ` + "`/gitlab connect`" + `.
-2. A Maintainer or Owner runs ` + "`notify`" + ` as its own word. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`GITLAB_WEBHOOK_SECRET`" + ` (a notify token for that path). The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`notify protected`" + ` limits both variables to protected branches and tags. Without the word ` + "`notify`" + `, the hook is created and no CI variables are written.
+2. A Maintainer or Owner runs ` + "`notify`" + ` as its own word. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` (a notify token for that path). Both are limited to protected branches and tags. The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`notify all-branches`" + ` publishes both variables for every branch. Running the command again replaces the token. Without the word ` + "`notify`" + `, the hook is created and no CI variables are written.
 
 ` + "```" + `
 /gitlab webhook add owner/repo notify
-/gitlab webhook add top-level-group notify protected
+/gitlab webhook add top-level-group notify all-branches
 ` + "```" + `
 
 ` + "`notify`" + ` and an event name are separate words. ` + "`notify PipelineEvents`" + ` is one hook for pipelines, plus the CI variables. ` + "`notify,PipelineEvents`" + ` is one word and does not publish the variables. Each ` + "`webhook add`" + ` creates another hook. It does not change a hook that is already there.
@@ -97,7 +97,7 @@ The job POSTs to:
 https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/webhook
 ` + "```" + `
 
-Header ` + "`X-Gitlab-Token`" + ` is the CI variable ` + "`GITLAB_WEBHOOK_SECRET`" + `. A curl from a laptop can send the System Console Webhook Secret instead. That secret still authorizes hook events. The CI token does not. Do not set ` + "`X-Gitlab-Event`" + `. Do not send ` + "`Authorization: Bearer`" + `.
+Header ` + "`X-Gitlab-Token`" + ` is the CI variable ` + "`MATTERMOST_NOTIFY_TOKEN`" + `. A curl from a laptop can send the System Console Webhook Secret instead. That secret still authorizes hook events. The CI token does not. Do not set ` + "`X-Gitlab-Event`" + `. Do not send ` + "`Authorization: Bearer`" + `.
 
 JSON fields:
 
@@ -135,7 +135,7 @@ server/command.go:81.0%
 total: 84.2%
 ` + "```" + `
 
-Pipeline. ` + "`cover`" + ` writes ` + "`coverage.txt`" + `. ` + "`notify-coverage`" + ` reads that artifact and POSTs it. Set ` + "`MATTERMOST_URL`" + ` and ` + "`GITLAB_WEBHOOK_SECRET`" + ` as CI/CD variables. Leave ` + "`-k`" + ` out of the job.
+Pipeline. ` + "`cover`" + ` writes ` + "`coverage.txt`" + `. ` + "`notify-coverage`" + ` reads that artifact and POSTs it. Set ` + "`MATTERMOST_URL`" + ` and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` as CI/CD variables. Leave ` + "`-k`" + ` out of the job.
 
 ` + "```" + `
 cover:
@@ -157,7 +157,7 @@ notify-coverage:
     - |
       COVERAGE="$(awk '/^total:/ {print $NF}' coverage.txt)"
       MM_POST_DATA="$(jq -n --rawfile attachment_text coverage.txt --arg project "$CI_PROJECT_PATH" --arg coverage "$COVERAGE" --arg package server '{project:$project,message:"Coverage Report",icon_emoji:":bar_chart:",values:{coverage:$coverage,package:$package,attachment_text:$attachment_text}}')"
-      curl --fail --silent --show-error -X POST -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" -H "Content-Type: application/json" -d "${MM_POST_DATA}" "${MATTERMOST_URL}"
+      curl --fail --silent --show-error -X POST -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" -H "Content-Type: application/json" -d "${MM_POST_DATA}" "${MATTERMOST_URL}"
 ` + "```" + `
 
 Title ` + "`Test Report`" + `
@@ -226,16 +226,16 @@ https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/we
 
 The token defaults to **Webhook Secret** in the plugin settings. A custom URL requires you to pass a token as the last argument.
 
-A hook delivers GitLab events. It does not send a notify post. Add ` + "`notify`" + ` to publish CI variables for every branch. Add ` + "`protected`" + ` after it when only a protected branch or tag should see the token. Without ` + "`notify`" + `, no CI variables are written.
+A hook delivers GitLab events. It does not send a notify post. Add ` + "`notify`" + ` to publish CI variables for protected branches and tags. Add ` + "`all-branches`" + ` after it when every branch should see the token. Without ` + "`notify`" + `, no CI variables are written. Running the command again replaces the token.
 
 ` + "```" + `
 /gitlab webhook add group/proj notify
-/gitlab webhook add top-level-group notify protected
+/gitlab webhook add top-level-group notify all-branches
 ` + "```" + `
 
-A group command passes both variables to child projects. A project command writes them on that project only. The CI token posts notify for that path. It is not the Webhook Secret, and it cannot forge hook events. The channel still needs a subscription that includes ` + "`notify`" + `. Skip the job when ` + "`GITLAB_WEBHOOK_SECRET`" + ` is empty.
+A group command passes both variables to child projects. A project command writes them on that project only. The CI token posts notify for that path. It is not the Webhook Secret, and it cannot forge hook events. The channel still needs a subscription that includes ` + "`notify`" + `. Skip the job when ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` is empty.
 
-A notify job calls the plugin URL with ` + "`X-Gitlab-Token`" + ` set to ` + "`GITLAB_WEBHOOK_SECRET`" + ` and with no ` + "`X-Gitlab-Event`" + ` header. ` + "`MATTERMOST_URL`" + ` is that full URL.
+A notify job calls the plugin URL with ` + "`X-Gitlab-Token`" + ` set to ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` and with no ` + "`X-Gitlab-Event`" + ` header. ` + "`MATTERMOST_URL`" + ` is that full URL.
 
 ###### Options
 

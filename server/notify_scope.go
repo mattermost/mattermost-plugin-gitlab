@@ -24,10 +24,10 @@ const (
 	notifyTokenPrefix = "notify_tok_"
 
 	mattermostURLVariable = "MATTERMOST_URL"
-	notifyTokenVariable   = "GITLAB_WEBHOOK_SECRET"
+	notifyTokenVariable   = "MATTERMOST_NOTIFY_TOKEN"
 
-	// Shown on the protected autocomplete row. notify itself has no description.
-	protectedNotifyHelp = "Feature-branch jobs cannot see the token, so they cannot post a notify report or copy it. Use this when only a protected branch or tag should send the report."
+	// Shown on the all-branches autocomplete row. notify itself publishes protected variables.
+	allBranchesNotifyHelp = "Jobs on every branch can see the token, including feature branches. Leave this out so only a protected branch or tag can post the report."
 )
 
 // notifyScopeRecord keeps the token for one group or project. The token is also
@@ -46,21 +46,22 @@ type webhookAddArgs struct {
 }
 
 // parseWebhookAddArgs pulls notify out of the webhook add tail. notify alone
-// publishes CI variables for every branch. notify protected limits them to
-// protected branches and tags. Everything left keeps the old order: triggers, url, token.
+// publishes CI variables for protected branches and tags. notify all-branches
+// publishes them for every branch. protected is still accepted and means the
+// same as notify alone. Everything left keeps the old order: triggers, url, token.
 func parseWebhookAddArgs(args []string) (webhookAddArgs, string) {
 	var out webhookAddArgs
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		if strings.EqualFold(args[i], "notify") {
 			out.notify = true
+			out.protected = true
 			if i+1 < len(args) {
 				switch strings.ToLower(args[i+1]) {
-				case "protected":
-					out.protected = true
+				case "all-branches":
+					out.protected = false
 					i++
-				case "default":
-					// Accepted so an older command still works. The word is not required.
+				case "protected":
 					i++
 				}
 			}
@@ -89,7 +90,7 @@ func parseWebhookAddArgs(args []string) (webhookAddArgs, string) {
 func webhookAddNotifyItems(userInput string) []model.AutocompleteListItem {
 	items := []model.AutocompleteListItem{{
 		Item:     "notify",
-		HelpText: "The job sends its own report. A GitLab hook cannot carry that report, so this publishes MATTERMOST_URL and a notify token for every branch. It is not a GitLab event.",
+		HelpText: "The job sends its own report. A GitLab hook cannot carry that report, so this publishes MATTERMOST_URL and a notify token for protected branches and tags. It is not a GitLab event.",
 	}}
 	if strings.HasPrefix(trailingWebhookToken(userInput), "*") {
 		items = append(items,
@@ -100,14 +101,15 @@ func webhookAddNotifyItems(userInput string) []model.AutocompleteListItem {
 	return items
 }
 
-// webhookAddProtectedItems offers protected only after notify or an all-events trigger is already in the command.
-func webhookAddProtectedItems(userInput string) []model.AutocompleteListItem {
-	if !webhookAddHasNotifyOrAllEvents(userInput) {
+// webhookAddAllBranchesItems offers all-branches only after notify.
+// After * the next word is the hook URL, so the suggestion stays hidden there.
+func webhookAddAllBranchesItems(userInput string) []model.AutocompleteListItem {
+	if !webhookAddHasNotify(userInput) {
 		return []model.AutocompleteListItem{}
 	}
 	return []model.AutocompleteListItem{{
-		Item:     "protected",
-		HelpText: protectedNotifyHelp,
+		Item:     "all-branches",
+		HelpText: allBranchesNotifyHelp,
 	}}
 }
 
@@ -144,8 +146,17 @@ func webhookEventListSuppressed(userInput string) bool {
 	return webhookAddHasNotifyOrAllEvents(userInput)
 }
 
+func webhookAddHasNotify(userInput string) bool {
+	for field := range strings.FieldsSeq(userInput) {
+		if strings.EqualFold(field, "notify") {
+			return true
+		}
+	}
+	return false
+}
+
 func webhookAddHasNotifyOrAllEvents(userInput string) bool {
-	for _, field := range strings.Fields(userInput) {
+	for field := range strings.FieldsSeq(userInput) {
 		if strings.EqualFold(field, "notify") || field == "*" || strings.EqualFold(field, "*noSSL") {
 			return true
 		}
@@ -165,8 +176,8 @@ func (p *Plugin) autocompleteWebhookAddNotify(w http.ResponseWriter, r *http.Req
 	writeAutocompleteItems(w, webhookAddNotifyItems(r.URL.Query().Get("user_input")))
 }
 
-func (p *Plugin) autocompleteWebhookAddProtected(w http.ResponseWriter, r *http.Request) {
-	writeAutocompleteItems(w, webhookAddProtectedItems(r.URL.Query().Get("user_input")))
+func (p *Plugin) autocompleteWebhookAddAllBranches(w http.ResponseWriter, r *http.Request) {
+	writeAutocompleteItems(w, webhookAddAllBranchesItems(r.URL.Query().Get("user_input")))
 }
 
 func (p *Plugin) autocompleteWebhookAddEvents(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +200,9 @@ func generateNotifyToken() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-func (p *Plugin) ensureNotifyCredential(scope string) (string, error) {
+// rotateNotifyCredential replaces the token for a scope. The previous token stops
+// working, so a leaked value can be revoked by running webhook add again.
+func (p *Plugin) rotateNotifyCredential(scope string) (string, error) {
 	scope = strings.Trim(strings.TrimSpace(scope), "/")
 	key := notifyScopePrefix + hashNotifyKey(scope)
 	var rec notifyScopeRecord
@@ -197,20 +210,47 @@ func (p *Plugin) ensureNotifyCredential(scope string) (string, error) {
 		p.client.Log.Warn("notify credential read failed", "err", err.Error())
 		rec = notifyScopeRecord{}
 	}
-	if rec.Token == "" || rec.Scope != scope {
-		token, err := generateNotifyToken()
-		if err != nil {
-			return "", err
+	oldToken := ""
+	if rec.Scope == scope {
+		oldToken = rec.Token
+	}
+	token, err := generateNotifyToken()
+	if err != nil {
+		return "", err
+	}
+	rec = notifyScopeRecord{Token: token, Scope: scope}
+	if _, err = p.client.KV.Set(key, rec); err != nil {
+		return "", errors.Wrap(err, "failed to store notify credential")
+	}
+	if _, err = p.client.KV.Set(notifyTokenPrefix+hashNotifyKey(token), scope); err != nil {
+		return "", errors.Wrap(err, "failed to store notify credential")
+	}
+	if oldToken != "" && oldToken != token {
+		if err = p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(oldToken)); err != nil {
+			return "", errors.Wrap(err, "failed to revoke previous notify token")
 		}
-		rec = notifyScopeRecord{Token: token, Scope: scope}
 	}
-	if _, err := p.client.KV.Set(key, rec); err != nil {
-		return "", errors.Wrap(err, "failed to store notify credential")
+	return token, nil
+}
+
+// deleteNotifyCredential removes a scope token and the lookup entry for that token.
+func (p *Plugin) deleteNotifyCredential(scope string) error {
+	scope = strings.Trim(strings.TrimSpace(scope), "/")
+	if scope == "" {
+		return nil
 	}
-	if _, err := p.client.KV.Set(notifyTokenPrefix+hashNotifyKey(rec.Token), scope); err != nil {
-		return "", errors.Wrap(err, "failed to store notify credential")
+	key := notifyScopePrefix + hashNotifyKey(scope)
+	var rec notifyScopeRecord
+	if err := p.client.KV.Get(key, &rec); err != nil {
+		return err
 	}
-	return rec.Token, nil
+	if rec.Token == "" || rec.Scope != scope {
+		return nil
+	}
+	if err := p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(rec.Token)); err != nil {
+		return err
+	}
+	return p.client.KV.Delete(key)
 }
 
 // notifyTokenAllows accepts a group or project notify token for a CI report.
@@ -240,9 +280,57 @@ func projectInNotifyScope(project, scope string) bool {
 	return project == scope || strings.HasPrefix(project, scope+"/")
 }
 
+func notifyScopeCandidates(fullPath string) []string {
+	path := strings.Trim(strings.TrimSpace(fullPath), "/")
+	if path == "" {
+		return nil
+	}
+	parts := strings.Split(path, "/")
+	scopes := make([]string, 0, len(parts))
+	for i := range parts {
+		scopes = append(scopes, strings.Join(parts[:i+1], "/"))
+	}
+	return scopes
+}
+
+func notifyScopeStillUsed(subs *Subscriptions, scope string) bool {
+	if subs == nil {
+		return false
+	}
+	for repo, list := range subs.Repositories {
+		repoPath := strings.Trim(repo, "/")
+		for _, sub := range list {
+			if sub == nil || !sub.Notify() {
+				continue
+			}
+			path := strings.Trim(sub.Repository, "/")
+			if path == "" {
+				path = repoPath
+			}
+			if path == scope || projectInNotifyScope(path, scope) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// revokeUnusedNotifyCredentials deletes a scope token once no notify subscription
+// still covers that scope. A group token stays while any child project is subscribed.
+func (p *Plugin) revokeUnusedNotifyCredentials(subs *Subscriptions, fullPath string) {
+	for _, scope := range notifyScopeCandidates(fullPath) {
+		if notifyScopeStillUsed(subs, scope) {
+			continue
+		}
+		if err := p.deleteNotifyCredential(scope); err != nil {
+			p.client.Log.Warn("failed to revoke notify credential", "scope", scope, "err", err.Error())
+		}
+	}
+}
+
 func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.UserInfo, group, project, webhookURL string, protected bool) (string, error) {
 	scope := namespaceFromGroupAndProject(group, project)
-	token, err := p.ensureNotifyCredential(scope)
+	token, err := p.rotateNotifyCredential(scope)
 	if err != nil {
 		return "", err
 	}
@@ -286,17 +374,18 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 }
 
 func notifyVariableMessage(scope string, groupScope, protected bool) string {
-	visibility := "every branch"
-	if protected {
-		visibility = "protected branches and tags"
+	visibility := "protected branches and tags"
+	if !protected {
+		visibility = "every branch"
 	}
 	where := "This project only. Run the command on the group to cover every project under it."
 	if groupScope {
 		where = "Projects and subgroups inherit these unless inheritance is turned off."
 	}
-	return "Notify CI variables MATTERMOST_URL and GITLAB_WEBHOOK_SECRET are set on " + scope +
+	return "Notify CI variables " + mattermostURLVariable + " and " + notifyTokenVariable + " are set on " + scope +
 		" for " + visibility + ". " + where +
-		" GITLAB_WEBHOOK_SECRET is a notify token for this path, not the Webhook Secret." +
+		" " + notifyTokenVariable + " is a notify token for this path, not the Webhook Secret." +
 		" The channel still needs a subscription that includes notify." +
-		" Skip the job when GITLAB_WEBHOOK_SECRET is empty."
+		" Running webhook add notify again replaces the token." +
+		" Skip the job when " + notifyTokenVariable + " is empty."
 }

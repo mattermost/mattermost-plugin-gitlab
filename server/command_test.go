@@ -871,21 +871,20 @@ func TestAddWebhookCommand(t *testing.T) {
 	}
 }
 
-func TestWebhookAddProtectedSuggestionWaitsForNotifyOrStar(t *testing.T) {
-	assert.Empty(t, webhookAddProtectedItems("/gitlab webhook add group/proj "))
-	assert.Empty(t, webhookAddProtectedItems("/gitlab webhook add group/proj JobEvents "))
+func TestWebhookAddAllBranchesSuggestionWaitsForNotify(t *testing.T) {
+	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj "))
+	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj JobEvents "))
+	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj * "))
+	assert.Empty(t, webhookAddAllBranchesItems("/gitlab webhook add group/proj *noSSL "))
 
 	for _, input := range []string{
 		"/gitlab webhook add group/proj notify",
 		"/gitlab webhook add group/proj notify ",
-		"/gitlab webhook add group/proj *",
-		"/gitlab webhook add group/proj * ",
-		"/gitlab webhook add group/proj *noSSL ",
 	} {
-		items := webhookAddProtectedItems(input)
+		items := webhookAddAllBranchesItems(input)
 		require.Len(t, items, 1, input)
-		assert.Equal(t, "protected", items[0].Item)
-		assert.Equal(t, protectedNotifyHelp, items[0].HelpText)
+		assert.Equal(t, "all-branches", items[0].Item)
+		assert.Equal(t, allBranchesNotifyHelp, items[0].HelpText)
 	}
 
 	notifyItems := webhookAddNotifyItems("/gitlab webhook add group/proj ")
@@ -899,7 +898,7 @@ func TestWebhookAddProtectedSuggestionWaitsForNotifyOrStar(t *testing.T) {
 		assert.NotEmpty(t, item.HelpText, item.Item)
 	}
 	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify "))
-	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify protected "))
+	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify all-branches "))
 	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj * "))
 	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj notify"))
 
@@ -915,15 +914,20 @@ func TestParseWebhookAddArgs(t *testing.T) {
 	parsed, errText = parseWebhookAddArgs([]string{"notify"})
 	require.Empty(t, errText)
 	assert.True(t, parsed.notify)
+	assert.True(t, parsed.protected)
+
+	parsed, errText = parseWebhookAddArgs([]string{"notify", "all-branches"})
+	require.Empty(t, errText)
+	assert.True(t, parsed.notify)
 	assert.False(t, parsed.protected)
+	assert.Empty(t, parsed.triggers)
 
 	parsed, errText = parseWebhookAddArgs([]string{"notify", "protected"})
 	require.Empty(t, errText)
 	assert.True(t, parsed.notify)
 	assert.True(t, parsed.protected)
-	assert.Empty(t, parsed.triggers)
 
-	parsed, errText = parseWebhookAddArgs([]string{"JobEvents,PipelineEvents", "notify", "default"})
+	parsed, errText = parseWebhookAddArgs([]string{"JobEvents,PipelineEvents", "notify", "all-branches"})
 	require.Empty(t, errText)
 	assert.True(t, parsed.notify)
 	assert.False(t, parsed.protected)
@@ -939,7 +943,7 @@ func TestParseWebhookAddArgs(t *testing.T) {
 	parsed, errText = parseWebhookAddArgs([]string{"notify", "everywhere"})
 	require.Empty(t, errText)
 	assert.True(t, parsed.notify)
-	assert.False(t, parsed.protected)
+	assert.True(t, parsed.protected)
 	assert.Equal(t, "everywhere", parsed.triggers)
 }
 

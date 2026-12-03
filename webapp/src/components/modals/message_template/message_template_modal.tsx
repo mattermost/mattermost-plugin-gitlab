@@ -101,7 +101,7 @@ const MessageTemplateModal = () => {
         })();
         setSaving(false);
         if ('error' in result) {
-            setError(result.error.message || 'Could not save the template.');
+            setError(result.error?.message || 'Could not save the template.');
             return;
         }
         close();

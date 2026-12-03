@@ -201,7 +201,7 @@ func TemplateHelp(feature string) string {
 // notifyPopupHelp is the guide shown at the top of the notify editor.
 func notifyPopupHelp() string {
 	return strings.TrimSpace(`
-The job POSTs JSON to the plugin webhook URL. A Maintainer publishes MATTERMOST_URL and GITLAB_WEBHOOK_SECRET with /gitlab webhook add owner/repo notify. X-Gitlab-Token is that notify token. It is not the plugin Webhook Secret. The Webhook Secret is only for GitLab hook delivery. A notify token is rejected when X-Gitlab-Event is set, so leave that header unset. A bearer token is ignored.
+The job POSTs JSON to the plugin webhook URL. A Maintainer publishes MATTERMOST_URL and MATTERMOST_NOTIFY_TOKEN with /gitlab webhook add owner/repo notify. X-Gitlab-Token is that notify token. It is not the plugin Webhook Secret. The Webhook Secret is only for GitLab hook delivery. A notify token is rejected when X-Gitlab-Event is set, so leave that header unset. A bearer token is ignored.
 
 message must match a title on this form exactly, including capitals. Default is posted only when message is Default.
 
@@ -243,7 +243,7 @@ server/notify.go:87.4%
 server/command.go:81.0%
 total: 84.2%
 
-Pipeline. cover runs the tests and writes coverage.txt. notify-coverage reads that artifact and POSTs it. CI variables: MATTERMOST_URL, GITLAB_WEBHOOK_SECRET. No -k in the job.
+Pipeline. cover runs the tests and writes coverage.txt. notify-coverage reads that artifact and POSTs it. CI variables: MATTERMOST_URL, MATTERMOST_NOTIFY_TOKEN. No -k in the job.
 
 cover:
   image: golang:1.22
@@ -264,7 +264,7 @@ notify-coverage:
     - |
       COVERAGE="$(awk '/^total:/ {print $NF}' coverage.txt)"
       MM_POST_DATA="$(jq -n --rawfile attachment_text coverage.txt --arg project "$CI_PROJECT_PATH" --arg coverage "$COVERAGE" --arg package server '{project:$project,message:"Coverage Report",icon_emoji:":bar_chart:",values:{coverage:$coverage,package:$package,attachment_text:$attachment_text}}')"
-      curl --fail --silent --show-error -X POST -H "X-Gitlab-Token: $GITLAB_WEBHOOK_SECRET" -H "Content-Type: application/json" -d "$MM_POST_DATA" "$MATTERMOST_URL"
+      curl --fail --silent --show-error -X POST -H "X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN" -H "Content-Type: application/json" -d "$MM_POST_DATA" "$MATTERMOST_URL"
 
 Title: Test Report
 Message:

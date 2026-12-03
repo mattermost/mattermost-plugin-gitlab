@@ -19,11 +19,11 @@ In the channel:
 ## One-time setup
 
 1. Connect your GitLab account with `/gitlab connect`.
-2. A Maintainer or Owner publishes the job's variables. `notify` has to be its own word. `MATTERMOST_URL` is the full plugin webhook URL. `GITLAB_WEBHOOK_SECRET` is a notify token for that path, not the Webhook Secret. `notify protected` limits both variables to protected branches and tags.
+2. A Maintainer or Owner publishes the job's variables. `notify` has to be its own word. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. `notify` limits both variables to protected branches and tags. `notify all-branches` publishes them for every branch. Running the command again replaces the token.
 
 ```text
 /gitlab webhook add owner/repo notify
-/gitlab webhook add top-level-group notify protected
+/gitlab webhook add top-level-group notify all-branches
 ```
 
 3. In the channel that should receive the report, subscribe the project and open the editor:
@@ -80,14 +80,14 @@ Set two CI/CD variables:
 | Variable | Masked | Value |
 |---|---|---|
 | `MATTERMOST_URL` | no | The webhook URL above. Masked variables cannot contain `/`. |
-| `GITLAB_WEBHOOK_SECRET` | yes | The notify token published by `webhook add ... notify`. It is not the Webhook Secret. |
+| `MATTERMOST_NOTIFY_TOKEN` | yes | The notify token published by `webhook add ... notify`. It is not the Webhook Secret. |
 
 The job sends:
 
 ```bash
 curl --fail --silent --show-error \
   -X POST \
-  -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" \
+  -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
   -H "Content-Type: application/json" \
   -d "${MM_POST_DATA}" \
   "${MATTERMOST_URL}"
@@ -171,11 +171,11 @@ total: 84.2%
 
 The pipeline writes the file in one job and posts it in the next. Do not put `-k` on this curl.
 
-A Maintainer publishes the variables with the webhook command. `notify` publishes them for every branch. `notify protected` limits them to protected branches and tags. Omit `notify` and the hook is created with no CI variables. Run it on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `GITLAB_WEBHOOK_SECRET` is a notify token for that path, not the Webhook Secret.
+A Maintainer publishes the variables with the webhook command. `notify` publishes them for protected branches and tags. `notify all-branches` publishes them for every branch. Omit `notify` and the hook is created with no CI variables. Run it on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running the command again replaces the token.
 
 ```text
 /gitlab webhook add group/proj notify
-/gitlab webhook add top-level-group notify protected
+/gitlab webhook add top-level-group notify all-branches
 ```
 
 Skip the job when the token is empty. An unprotected branch does not see a protected token.
@@ -183,7 +183,7 @@ Skip the job when the token is empty. An unprotected branch does not see a prote
 ```yaml
 notify-coverage:
   rules:
-    - if: $GITLAB_WEBHOOK_SECRET
+    - if: $MATTERMOST_NOTIFY_TOKEN
 ```
 
 ```yaml
@@ -224,7 +224,7 @@ notify-coverage:
         }')"
       curl --fail --silent --show-error \
         -X POST \
-        -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" \
+        -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
         -H "Content-Type: application/json" \
         -d "${MM_POST_DATA}" \
         "${MATTERMOST_URL}"
@@ -281,7 +281,7 @@ notify-tests:
         }')"
       curl --fail --silent --show-error \
         -X POST \
-        -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" \
+        -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
         -H "Content-Type: application/json" \
         -d "${MM_POST_DATA}" \
         "${MATTERMOST_URL}"
@@ -373,7 +373,7 @@ export CI_PROJECT_PATH='owner/repo'
 export COVERAGE='84.2%'
 export PACKAGE='server'
 export MATTERMOST_URL='https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/webhook'
-export GITLAB_WEBHOOK_SECRET='<notify token from the project CI variable, or the Webhook Secret for a local curl>'
+export MATTERMOST_NOTIFY_TOKEN='<notify token from the project CI variable, or the Webhook Secret for a local curl>'
 
 printf '%s\n' 'server/notify.go:87.4%' 'server/command.go:81.0%' 'total: 84.2%' > coverage.txt
 
@@ -397,7 +397,7 @@ printf '%s\n' "${MM_POST_DATA}"
 
 curl -k -sS \
   -X POST \
-  -H "X-Gitlab-Token: ${GITLAB_WEBHOOK_SECRET}" \
+  -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
   -H "Content-Type: application/json" \
   -d "${MM_POST_DATA}" \
   "${MATTERMOST_URL}"

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 
 	"github.com/pkg/errors"
 
@@ -66,32 +67,47 @@ func filterSubscriptionsByChannel(subs *Subscriptions, channelID string) []*subs
 	return filteredSubs
 }
 
+func cloneSubscription(sub *subscription.Subscription) *subscription.Subscription {
+	if sub == nil {
+		return nil
+	}
+	clone := *sub
+	clone.FeatureTemplates = maps.Clone(sub.FeatureTemplates)
+	if sub.NotifyMessages != nil {
+		clone.NotifyMessages = append([]subscription.JobMessage(nil), sub.NotifyMessages...)
+	}
+	return &clone
+}
+
 func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription) (*Subscriptions, error) {
 	return p.updateSubscriptions(func(subs *Subscriptions) error {
+		// Copy on every attempt. The compare-and-set retries this callback, and the
+		// caller's subscription must stay unchanged so inheritance is read from the latest record.
+		fresh := cloneSubscription(sub)
 		repoSubs := subs.Repositories[fullPath]
 		if repoSubs == nil {
-			repoSubs = []*subscription.Subscription{sub}
+			repoSubs = []*subscription.Subscription{fresh}
 		} else {
 			exists := false
 			for index, s := range repoSubs {
-				if s.ChannelID == sub.ChannelID {
-					if len(sub.FeatureTemplates) == 0 {
-						sub.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, sub.Features)
+				if s.ChannelID == fresh.ChannelID {
+					if len(fresh.FeatureTemplates) == 0 {
+						fresh.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, fresh.Features)
 					}
-					if len(sub.NotifyMessages) == 0 && sub.HasFeature(subscription.TemplateNotify) {
-						sub.NotifyMessages = s.NotifyMessages
+					if len(fresh.NotifyMessages) == 0 && fresh.HasFeature(subscription.TemplateNotify) {
+						fresh.NotifyMessages = s.NotifyMessages
 					}
-					if !sub.HasFeature(subscription.TemplateNotify) {
-						sub.NotifyMessages = nil
+					if !fresh.HasFeature(subscription.TemplateNotify) {
+						fresh.NotifyMessages = nil
 					}
-					repoSubs[index] = sub
+					repoSubs[index] = fresh
 					exists = true
 					break
 				}
 			}
 
 			if !exists {
-				repoSubs = append(repoSubs, sub)
+				repoSubs = append(repoSubs, fresh)
 			}
 		}
 
@@ -204,8 +220,10 @@ func (p *Plugin) Unsubscribe(channelID string, fullPath string) (bool, *Subscrip
 	}
 
 	removed := false
+	removedNotify := false
 	subs, err := p.updateSubscriptions(func(current *Subscriptions) error {
 		removed = false
+		removedNotify = false
 		// We don't know whether fullPath is a namespace or project, so we have to check both cases.
 		for _, path := range []string{fullPath, fullPath + "/"} {
 			pathSubs := current.Repositories[path]
@@ -216,6 +234,9 @@ func (p *Plugin) Unsubscribe(channelID string, fullPath string) (bool, *Subscrip
 			pathRemoved := false
 			for index, sub := range pathSubs {
 				if sub.ChannelID == channelID {
+					if sub.Notify() {
+						removedNotify = true
+					}
 					pathSubs = append(pathSubs[:index], pathSubs[index+1:]...)
 					pathRemoved = true
 					break
@@ -241,6 +262,9 @@ func (p *Plugin) Unsubscribe(channelID string, fullPath string) (bool, *Subscrip
 	}
 	if err != nil {
 		return false, subs, err
+	}
+	if removedNotify {
+		p.revokeUnusedNotifyCredentials(subs, fullPath)
 	}
 	return true, subs, nil
 }

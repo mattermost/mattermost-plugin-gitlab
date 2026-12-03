@@ -56,8 +56,8 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
   * |setting| can be "notifications" or "reminders"
   * |value| can be "on" or "off"
 * |/gitlab webhook list [owner]/repo| - Will list associated group or project hooks.
-* |/gitlab webhook add owner[/repo] [notify] [protected] [options] [url] [token]|
-  * |notify| publishes MATTERMOST_URL and a notify-only CI token for every branch. |protected| after it limits those variables to protected branches and tags. Omit notify and no CI variables are written.
+* |/gitlab webhook add owner[/repo] [notify] [all-branches] [options] [url] [token]|
+  * |notify| publishes MATTERMOST_URL and a notify-only CI token for protected branches and tags. |all-branches| after it publishes them for every branch. Omit notify and no CI variables are written. Running it again replaces the token.
   * |options| is a comma-delimited list of one or more the following:
 	 * |*| - or missing defaults to all with SSL verification enabled
 	 * *noSSL - all triggers with SSL verification not enabled.
@@ -1425,11 +1425,11 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	webhookList.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
 	webhook.AddCommand(webhookList)
 
-	webhookAdd := model.NewAutocompleteData(commandAdd, "owner/[repo] [notify] [protected] [options] [url] [token]", "Add a project or group webhook")
+	webhookAdd := model.NewAutocompleteData(commandAdd, "owner/[repo] [notify] [all-branches] [options] [url] [token]", "Add a project or group webhook")
 	webhookAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	// notify is static. protected is loaded from the plugin so it is omitted until notify or * is already typed.
+	// notify is static. all-branches is loaded from the plugin so it is omitted until notify is already typed.
 	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/notify", false)
-	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/protected", false)
+	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/all-branches", false)
 	// Loaded from the plugin so the event list closes once notify, *, or *noSSL is finished.
 	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/events", true)
 	webhookAdd.AddTextArgument("Where GitLab sends the hook. Leave this out to use this plugin's webhook URL. Set it only to send the hook somewhere else.", "[url]", "")
