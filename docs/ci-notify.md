@@ -19,10 +19,11 @@ In the channel:
 ## One-time setup
 
 1. Connect your GitLab account with `/gitlab connect`.
-2. A Maintainer or Owner publishes the job's variables. `notify` has to be its own word. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. `notify` limits both variables to protected branches and tags. `notify all-branches` publishes them for every branch. Running the command again replaces the token.
+2. A Maintainer or Owner publishes the job's variables. `notify` has to be its own word. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. `notify` alone does not create a GitLab hook. `notify` limits both variables to protected branches and tags. `notify all-branches` publishes them for every branch. Add an event, such as `PipelineEvents`, when you also want that hook. Running the command again replaces the token.
 
 ```text
 /gitlab webhook add owner/repo notify
+/gitlab webhook add owner/repo notify PipelineEvents
 /gitlab webhook add top-level-group notify all-branches
 ```
 
@@ -171,10 +172,11 @@ total: 84.2%
 
 The pipeline writes the file in one job and posts it in the next. Do not put `-k` on this curl.
 
-A Maintainer publishes the variables with the webhook command. `notify` publishes them for protected branches and tags. `notify all-branches` publishes them for every branch. Omit `notify` and the hook is created with no CI variables. Run it on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running the command again replaces the token.
+A Maintainer publishes the variables with the webhook command. `notify` alone publishes them for protected branches and tags and does not create a hook. `notify all-branches` publishes them for every branch. Add `PipelineEvents` when the hook should also deliver pipeline events. Omit `notify` and a hook is created with no CI variables. Run it on a group and child projects inherit the variables. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running the command again replaces the token.
 
 ```text
 /gitlab webhook add group/proj notify
+/gitlab webhook add group/proj notify PipelineEvents
 /gitlab webhook add top-level-group notify all-branches
 ```
 

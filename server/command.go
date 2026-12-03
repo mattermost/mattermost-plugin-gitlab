@@ -57,9 +57,9 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
   * |value| can be "on" or "off"
 * |/gitlab webhook list [owner]/repo| - Will list associated group or project hooks.
 * |/gitlab webhook add owner[/repo] [notify] [all-branches] [options] [url] [token]|
-  * |notify| publishes MATTERMOST_URL and a notify-only CI token for protected branches and tags. |all-branches| after it publishes them for every branch. Omit notify and no CI variables are written. Running it again replaces the token.
+  * |notify| publishes MATTERMOST_URL and a notify-only CI token for protected branches and tags. It does not create a hook. |all-branches| after it publishes them for every branch. Add an event, such as PipelineEvents, when you also want that hook. Omit notify and no CI variables are written. Running it again replaces the token.
   * |options| is a comma-delimited list of one or more the following:
-	 * |*| - or missing defaults to all with SSL verification enabled
+	 * |*| - or, when notify is not used, missing defaults to all with SSL verification enabled
 	 * *noSSL - all triggers with SSL verification not enabled.
 	 * PushEvents
 	 * TagPushEvents
@@ -711,6 +711,19 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 		}
 
 		resolvedNamespace := namespaceFromGroupAndProject(group, project)
+
+		// notify with no event publishes the job variables and does not open a hook.
+		// A missing event list is every event only when notify is not part of the command.
+		if parsed.notify && parsed.triggers == "" {
+			if err := p.isNamespaceAllowed(resolvedNamespace); err != nil {
+				return err.Error()
+			}
+			note, publishErr := p.publishNotifyCIVariables(ctx, info, group, project, defaultURL, parsed.protected)
+			if publishErr != nil {
+				return "Notify CI variables were not set: " + publishErr.Error()
+			}
+			return "No GitLab hook was created. notify is only the CI job report, so this does not subscribe to pushes, tags, comments, issues, or pipelines. Add an event as its own word, such as PipelineEvents, when you also want that hook.\n" + note
+		}
 
 		auditRec := plugin.MakeAuditRecord("addWebhook", model.AuditStatusFail)
 		defer p.API.LogAuditRec(auditRec)

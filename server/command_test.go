@@ -952,11 +952,6 @@ func TestAddWebhookCommandPublishesProtectedNotifyVariables(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
-	mockedClient.EXPECT().NewGroupHook(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ *gitlab.UserInfo, _ *oauth2.Token, _ string, opts *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
-			assert.Equal(t, testConfiguredHookValue, opts.Token)
-			return exampleWebhookWithAlltriggers, nil
-		})
 	var got []gitlab.CIVariable
 	mockedClient.EXPECT().UpsertGroupCIVariable(gomock.Any(), gomock.Any(), gomock.Any(), "group", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ *gitlab.UserInfo, _ *oauth2.Token, _ string, variable gitlab.CIVariable) error {
@@ -987,6 +982,8 @@ func TestAddWebhookCommandPublishesProtectedNotifyVariables(t *testing.T) {
 
 	gotMessage := p.webhookCommand(context.Background(), []string{"add", "group", "notify", "protected"}, &gitlab.UserInfo{}, true)
 
+	require.Contains(t, gotMessage, "No GitLab hook was created")
+	require.NotContains(t, gotMessage, "Push Events")
 	require.Contains(t, gotMessage, "protected branches and tags")
 	require.Contains(t, gotMessage, "Projects and subgroups inherit")
 	require.Len(t, got, 2)

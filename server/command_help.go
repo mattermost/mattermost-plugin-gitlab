@@ -60,14 +60,14 @@ func subscriptionExamplesText(notifyOnly bool) string {
 Notify is a CI job posting its own message. It is not the jobs status card.
 
 1. Connect with ` + "`/gitlab connect`" + `.
-2. A Maintainer or Owner runs ` + "`notify`" + ` as its own word. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` (a notify token for that path). Both are limited to protected branches and tags. The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`notify all-branches`" + ` publishes both variables for every branch. Running the command again replaces the token. Without the word ` + "`notify`" + `, the hook is created and no CI variables are written.
+2. A Maintainer or Owner runs ` + "`notify`" + ` as its own word. That publishes ` + "`MATTERMOST_URL`" + ` (the full plugin webhook URL) and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` (a notify token for that path) and does not create a hook. Both variables are limited to protected branches and tags. The token is not the Webhook Secret. A request that includes ` + "`X-Gitlab-Event`" + ` is rejected when it carries this token. ` + "`notify all-branches`" + ` publishes both variables for every branch. Running the command again replaces the token. Without the word ` + "`notify`" + `, the hook is created and no CI variables are written.
 
 ` + "```" + `
 /gitlab webhook add owner/repo notify
 /gitlab webhook add top-level-group notify all-branches
 ` + "```" + `
 
-` + "`notify`" + ` and an event name are separate words. ` + "`notify PipelineEvents`" + ` is one hook for pipelines, plus the CI variables. ` + "`notify,PipelineEvents`" + ` is one word and does not publish the variables. Each ` + "`webhook add`" + ` creates another hook. It does not change a hook that is already there.
+` + "`notify`" + ` and an event name are separate words. ` + "`notify`" + ` alone publishes the variables and creates no hook. ` + "`notify PipelineEvents`" + ` is one pipeline hook, plus the CI variables. ` + "`notify,PipelineEvents`" + ` is one word and does not publish the variables. A command that names an event creates another hook. It does not change a hook that is already there.
 
 3. In the channel, subscribe and open the editor:
 
@@ -226,10 +226,11 @@ https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/we
 
 The token defaults to **Webhook Secret** in the plugin settings. A custom URL requires you to pass a token as the last argument.
 
-A hook delivers GitLab events. It does not send a notify post. Add ` + "`notify`" + ` to publish CI variables for protected branches and tags. Add ` + "`all-branches`" + ` after it when every branch should see the token. Without ` + "`notify`" + `, no CI variables are written. Running the command again replaces the token.
+A hook delivers GitLab events. It does not send a notify post. ` + "`notify`" + ` by itself publishes the CI variables and does not create a hook, so it does not subscribe to pushes, tags, comments, or the other events. Add an event as its own word, such as ` + "`PipelineEvents`" + `, when you also want that hook. Add ` + "`all-branches`" + ` after notify when every branch should see the token. Without ` + "`notify`" + `, no CI variables are written. Running the command again replaces the token.
 
 ` + "```" + `
 /gitlab webhook add group/proj notify
+/gitlab webhook add group/proj notify PipelineEvents
 /gitlab webhook add top-level-group notify all-branches
 ` + "```" + `
 
@@ -239,7 +240,7 @@ A notify job calls the plugin URL with ` + "`X-Gitlab-Token`" + ` set to ` + "`M
 
 ###### Options
 
-* ` + "`*`" + `: every event below, SSL verification on. Same as omitting the options.
+* ` + "`*`" + `: every event below, SSL verification on. Without ` + "`notify`" + `, omitting the options does the same thing. ` + "`notify`" + ` alone does not create a hook.
 * ` + "`*noSSL`" + `: every event, SSL verification off. GitLab will not check the Mattermost certificate. Use that only when the certificate is one GitLab cannot verify.
 * ` + "`SSLverification`" + `: turn certificate checks on when you are listing events yourself.
 * ` + "`PushEvents`" + `: pushes. Subscription feature: ` + "`pushes`" + `.

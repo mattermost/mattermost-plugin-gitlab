@@ -40,7 +40,7 @@ The notify token rejects a body that includes `X-Gitlab-Event`. The response is 
 /gitlab webhook add owner/repo notify
 ```
 
-The reply names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
+The reply says no GitLab hook was created, then names `MATTERMOST_URL` and `MATTERMOST_NOTIFY_TOKEN`. `notify` alone does not subscribe to pushes, tags, comments, or other hook events. Add an event as its own word, such as `PipelineEvents`, when you also want that hook. `MATTERMOST_URL` is the full plugin webhook URL. The job posts to that value and does not append the plugin path again. `MATTERMOST_NOTIFY_TOKEN` is a notify token for `owner/repo`. A group path writes group variables, and child projects inherit them unless inheritance is turned off. A project path writes project variables only.
 
 `notify` marks both variables protected. Jobs on unprotected branches cannot see them. `notify all-branches` publishes them for every branch.
 
@@ -224,4 +224,4 @@ Push the branch, or run a pipeline on it. The job log has to show `200` and `{"o
 - Deleting the Mattermost post does not change the subscription or the hook.
 - Running `webhook add` again creates another hook. GitLab will deliver an event once per matching hook, so the channel can show duplicate cards.
 - `webhook list owner/repo` shows the hooks. Remove extras in GitLab when a test should have one delivery.
-- Re-running `webhook add ... notify` reuses the stored notify token and updates the CI variables. It still creates a new hook.
+- Re-running `webhook add ... notify` with no event name replaces the notify token and does not create a hook. Naming an event, such as `PipelineEvents`, still creates another hook.

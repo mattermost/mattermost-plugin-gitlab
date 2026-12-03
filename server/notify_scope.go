@@ -97,7 +97,7 @@ func parseWebhookAddArgs(args []string) (webhookAddArgs, string) {
 func webhookAddNotifyItems(userInput string) []model.AutocompleteListItem {
 	items := []model.AutocompleteListItem{{
 		Item:     "notify",
-		HelpText: "The job sends its own report. A GitLab hook cannot carry that report, so this publishes MATTERMOST_URL and a notify token for protected branches and tags. It is not a GitLab event.",
+		HelpText: "The job sends its own report. This publishes MATTERMOST_URL and a notify token for protected branches and tags. It does not create a hook unless you also name an event.",
 	}}
 	if strings.HasPrefix(trailingWebhookToken(userInput), "*") {
 		items = append(items,
@@ -128,7 +128,7 @@ func webhookEventAutocompleteItems(userInput string) []model.AutocompleteListIte
 		return []model.AutocompleteListItem{}
 	}
 	return []model.AutocompleteListItem{
-		{Item: "*", HelpText: "Every event, and GitLab checks the Mattermost certificate. Same as leaving the events off the command."},
+		{Item: "*", HelpText: "Every event, and GitLab checks the Mattermost certificate. Without notify, leaving the events off does the same thing. notify alone does not create a hook."},
 		{Item: "*noSSL", HelpText: "Every event, and GitLab does not check the certificate. Use this only when GitLab cannot verify it."},
 		{Item: "SSLverification", HelpText: "Check the Mattermost certificate when you name the events yourself. PushEvents alone does not turn this on."},
 		{Item: "PushEvents", HelpText: "Pushes. The channel subscription feature is pushes."},
