@@ -25,12 +25,23 @@ def organization
     end
 end
 
-def ensure_local_webhooks(settings)
+def ensure_local_webhooks
+    settings = ApplicationSetting.current
     settings.allow_local_requests_from_web_hooks_and_services = true
     if settings.respond_to?(:dns_rebinding_protection_enabled=)
         settings.dns_rebinding_protection_enabled = false
     end
     settings.save!
+    # Sidekiq keeps this for about a minute. A worker that read the old row can
+    # write that false value back after the save, and the next hook is then
+    # rejected with "Requests to the local network are not allowed". Drop the
+    # cache again once setup finishes so the issue hook sees the saved value.
+    if settings.class.respond_to?(:expire)
+        settings.class.expire
+    end
+    if defined?(Gitlab::CurrentSettings) && Gitlab::CurrentSettings.respond_to?(:expire_current_application_settings)
+        Gitlab::CurrentSettings.expire_current_application_settings
+    end
 end
 
 def ensure_user(admin, org)
@@ -122,12 +133,13 @@ raise 'root user not found' if admin.nil?
 org = organization
 raise 'default organization not found' if org.nil?
 
-ensure_local_webhooks(ApplicationSetting.current)
+ensure_local_webhooks
 user = ensure_user(admin, org)
 admin_token = ensure_token(admin, admin, org)
 e2e_token = ensure_token(admin, user, org)
 runner_token = ensure_runner(admin)
 client_id, client_secret = ensure_oauth_application(org)
+ensure_local_webhooks
 
 payload = {
     gitlab_url: 'http://gitlab.test:8929',

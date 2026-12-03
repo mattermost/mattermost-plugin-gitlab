@@ -262,7 +262,12 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 	if err != nil {
 		return "", err
 	}
-	mutex.Lock()
+	// The slash command's context ends at 30 seconds. Lock waits on a background
+	// context, so a stuck publish would keep running after the user already saw
+	// the command fail. The mutex is held only when this returns nil.
+	if err = mutex.LockWithContext(ctx); err != nil {
+		return "", errors.Wrap(err, "timed out waiting to publish notify variables")
+	}
 	defer mutex.Unlock()
 
 	token, oldToken, err := p.stageNotifyToken(scope)
