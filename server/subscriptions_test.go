@@ -162,6 +162,57 @@ func TestAddSubscriptionPreservesNotifyMessages(t *testing.T) {
 	assert.Equal(t, "Coverage Report", updated.Repositories["namespace/project"][0].NotifyMessages[0].Title)
 }
 
+func TestAddSubscriptionRevokesNotifyTokenWhenNotifyIsRemoved(t *testing.T) {
+	fullPath := "group/proj"
+	initial := &Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			fullPath: {{
+				ChannelID:  "channel",
+				CreatorID:  "user",
+				Features:   "notify",
+				Repository: fullPath,
+			}},
+		},
+	}
+	initialJSON, err := json.Marshal(initial)
+	require.NoError(t, err)
+	updatedJSON, err := json.Marshal(&Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			fullPath: {{
+				ChannelID:  "channel",
+				CreatorID:  "user",
+				Features:   "pipeline",
+				Repository: fullPath,
+			}},
+		},
+	})
+	require.NoError(t, err)
+	scopeRecord, err := json.Marshal(notifyScopeRecord{Token: "tok", Scope: fullPath})
+	require.NoError(t, err)
+
+	m := &plugintest.API{}
+	m.On("KVGet", SubscriptionsKey).Return(initialJSON, nil).Once()
+	m.On("KVGet", SubscriptionsKey).Return(updatedJSON, nil)
+	m.On("KVGet", notifyScopePrefix+hashNotifyKey(fullPath)).Return(scopeRecord, nil)
+	m.On("KVGet", mock.Anything).Return(nil, nil)
+	m.On("KVSetWithOptions", SubscriptionsKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
+	m.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
+
+	p := &Plugin{configuration: &configuration{}}
+	p.SetAPI(m)
+	p.client = pluginapi.NewClient(m, p.Driver)
+
+	_, err = p.AddSubscription(fullPath, &subscription.Subscription{
+		ChannelID:  "channel",
+		CreatorID:  "user",
+		Features:   "pipeline",
+		Repository: fullPath,
+	})
+	require.NoError(t, err)
+	m.AssertCalled(t, "KVSetWithOptions", notifyTokenPrefix+hashNotifyKey("tok"), []byte(nil), mock.Anything)
+	m.AssertCalled(t, "KVSetWithOptions", notifyScopePrefix+hashNotifyKey(fullPath), []byte(nil), mock.Anything)
+}
+
 func TestUnsubscribe(t *testing.T) {
 	testCases := []struct {
 		name                         string

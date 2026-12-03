@@ -80,7 +80,10 @@ func cloneSubscription(sub *subscription.Subscription) *subscription.Subscriptio
 }
 
 func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription) (*Subscriptions, error) {
-	return p.updateSubscriptions(func(subs *Subscriptions) error {
+	removedNotify := false
+	subs, err := p.updateSubscriptions(func(subs *Subscriptions) error {
+		// Reset on every attempt. A failed compare-and-set retries this callback.
+		removedNotify = false
 		// Copy on every attempt. The compare-and-set retries this callback, and the
 		// caller's subscription must stay unchanged so inheritance is read from the latest record.
 		fresh := cloneSubscription(sub)
@@ -91,6 +94,9 @@ func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription
 			exists := false
 			for index, s := range repoSubs {
 				if s.ChannelID == fresh.ChannelID {
+					if s.HasFeature(subscription.TemplateNotify) && !fresh.HasFeature(subscription.TemplateNotify) {
+						removedNotify = true
+					}
 					if len(fresh.FeatureTemplates) == 0 {
 						fresh.FeatureTemplates = subscription.TemplatesForFeatures(s.FeatureTemplates, fresh.Features)
 					}
@@ -114,6 +120,13 @@ func (p *Plugin) AddSubscription(fullPath string, sub *subscription.Subscription
 		subs.Repositories[fullPath] = repoSubs
 		return nil
 	})
+	if err != nil {
+		return subs, err
+	}
+	if removedNotify {
+		p.revokeUnusedNotifyCredentials(fullPath)
+	}
+	return subs, nil
 }
 
 func (p *Plugin) GetSubscriptions() (*Subscriptions, error) {
