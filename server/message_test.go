@@ -41,6 +41,20 @@ func TestLoadMessageSubscriptionRequiresReporter(t *testing.T) {
 		assert.Equal(t, templateEditPermissionMessage, errMsg)
 	})
 
+	t.Run("planner on a public project is rejected", func(t *testing.T) {
+		p, mocked := newMessageTemplatePlugin(t, userID, subs)
+		mocked.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), "group/proj", false).Return("group", "proj", false, nil)
+		mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", "proj").Return(&gitlabLib.Project{
+			Visibility: gitlabLib.PublicVisibility,
+			Permissions: &gitlabLib.Permissions{
+				ProjectAccess: &gitlabLib.ProjectAccess{AccessLevel: gitlabPlannerAccess},
+			},
+		}, nil)
+
+		_, _, errMsg := p.loadMessageSubscription(context.Background(), &gitlab.UserInfo{UserID: userID}, p.configuration, channelID, "group/proj", "notify")
+		assert.Equal(t, templateEditPermissionMessage, errMsg)
+	})
+
 	t.Run("reporter on a public project is allowed", func(t *testing.T) {
 		p, mocked := newMessageTemplatePlugin(t, userID, subs)
 		mocked.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), "group/proj", false).Return("group", "proj", false, nil)
@@ -56,6 +70,15 @@ func TestLoadMessageSubscriptionRequiresReporter(t *testing.T) {
 		assert.Equal(t, "group/proj", repository)
 		require.NotNil(t, sub)
 		assert.Equal(t, channelID, sub.ChannelID)
+	})
+
+	t.Run("planner on a group is rejected", func(t *testing.T) {
+		p, mocked := newMessageTemplatePlugin(t, userID, subs)
+		mocked.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", false).Return("group", "", false, nil)
+		mocked.EXPECT().GroupAccessLevel(gomock.Any(), gomock.Any(), gomock.Any(), "group").Return(gitlabPlannerAccess, nil)
+
+		_, _, errMsg := p.loadMessageSubscription(context.Background(), &gitlab.UserInfo{UserID: userID}, p.configuration, channelID, "group", "notify")
+		assert.Equal(t, templateEditPermissionMessage, errMsg)
 	})
 
 	t.Run("guest on a group is rejected", func(t *testing.T) {
@@ -104,6 +127,9 @@ func TestLoadMessageSubscriptionRequiresReporter(t *testing.T) {
 		assert.Equal(t, "You are not a member of this channel.", errMsg)
 	})
 }
+
+// GitLab Planner is access level 15. This client names Guest (10) and Reporter (20) and has no Planner constant.
+const gitlabPlannerAccess = gitlabLib.AccessLevelValue(15)
 
 func newMessageTemplatePlugin(t *testing.T, userID string, subscriptions []byte) (*Plugin, *mocks.MockGitlab) {
 	t.Helper()

@@ -396,9 +396,19 @@ func (p *Plugin) permissionToEditTemplate(ctx context.Context, userID, namespace
 		return false
 	}
 	if project != "" {
-		return p.permissionToProject(ctx, userID, namespace, project)
+		return p.permissionToEditProjectTemplate(ctx, userID, namespace, project)
 	}
 	return p.permissionToEditGroupTemplate(ctx, userID, namespace)
+}
+
+func (p *Plugin) permissionToEditProjectTemplate(ctx context.Context, userID, namespace, project string) bool {
+	result := p.fetchProjectAsUser(ctx, userID, namespace, project)
+	if result == nil {
+		return false
+	}
+	// Subscribe still accepts anything above Guest. Planner is 15, so that
+	// comparison would let a Planner rewrite the bot's wording.
+	return effectiveAccess(result.Permissions) >= gitlabLib.ReporterPermissions
 }
 
 func (p *Plugin) permissionToEditGroupTemplate(ctx context.Context, userID, group string) bool {
@@ -426,7 +436,8 @@ func (p *Plugin) permissionToEditGroupTemplate(ctx context.Context, userID, grou
 		p.client.Log.Warn("Can't confirm group access for a message template", "err", err.Error(), "group", group)
 		return false
 	}
-	return level > gitlabLib.GuestPermissions
+	// Planner is 15. Anything short of Reporter stays on the subscription path.
+	return level >= gitlabLib.ReporterPermissions
 }
 
 // fetchProjectAsUser loads a project using the given Mattermost user's GitLab

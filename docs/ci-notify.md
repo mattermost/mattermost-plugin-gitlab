@@ -35,7 +35,7 @@ In the channel:
 
 `owner/repo` is the GitLab project path, the same string as `CI_PROJECT_PATH`. `group/proj` fails with `Resource with such path is not found` unless that project exists on the GitLab instance this plugin is connected to.
 
-4. The notify popup opens when the person running the command has Reporter or higher on that GitLab project or group. **Default** stays first and its text stays `{{text}}` until you check **Change the default notify message**. Click **Add message** for each report you want. Save. Below Reporter, the subscription is still saved and the editor does not open. Channel membership is not enough. A public project does not waive the role. Guest is not enough. Access inherited from a parent group counts.
+4. The notify popup opens when the person running the command has Reporter or higher on that GitLab project or group. **Default** stays first and its text stays `{{text}}` until you check **Change the default notify message**. Click **Add message** for each report you want. Save. Below Reporter, the subscription is still saved and the editor does not open. Channel membership is not enough. A public project does not waive the role. Guest and Planner are not enough. Access inherited from a parent group counts.
 5. Reopen the editor later with the same role:
 
 ```text
