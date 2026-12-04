@@ -948,6 +948,69 @@ func (p *Plugin) subscriptionsListCommand(channelID string) string {
 	return txt
 }
 
+// notifySubscriptionRefusal stops a notify subscription that the channel cannot
+// receive, or that the admin has not turned on. The delivery check in
+// ensureBotInChannel stays in place for a subscription that already exists.
+func (p *Plugin) notifySubscriptionRefusal(channelID, features, rawFeatures string, config *configuration) string {
+	if !explicitNotifyFeature(features) {
+		return ""
+	}
+	if config == nil || !config.EnableNotify {
+		return notifyDisabledMessage
+	}
+	channel, err := p.client.Channel.Get(channelID)
+	if err != nil || channel == nil {
+		return "Couldn't check this channel, so the notify subscription was not saved."
+	}
+	switch channel.Type {
+	case model.ChannelTypeOpen, model.ChannelTypePrivate:
+		return ""
+	case model.ChannelTypeDirect, model.ChannelTypeGroup:
+		message := notifyChannelMessage
+		if strings.TrimSpace(rawFeatures) == "*" {
+			message += " * includes notify, so list the other features you want instead."
+		}
+		return message
+	default:
+		return notifyChannelMessage
+	}
+}
+
+func notifyFeatureSuggestions(config *configuration, items []model.AutocompleteListItem) []model.AutocompleteListItem {
+	if config != nil && config.EnableNotify {
+		return items
+	}
+	kept := make([]model.AutocompleteListItem, 0, len(items))
+	for _, item := range items {
+		if item.Item == subscription.TemplateNotify {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+func explicitNotifyFeature(features string) bool {
+	for feature := range strings.SplitSeq(features, ",") {
+		if strings.TrimSpace(feature) == subscription.TemplateNotify {
+			return true
+		}
+	}
+	return false
+}
+
+func omitNotifyFeature(features string) string {
+	kept := make([]string, 0)
+	for feature := range strings.SplitSeq(features, ",") {
+		feature = strings.TrimSpace(feature)
+		if feature == "" || feature == subscription.TemplateNotify {
+			continue
+		}
+		kept = append(kept, feature)
+	}
+	return strings.Join(kept, ",")
+}
+
 // featuresNeedGitLabHook reports whether the feature list includes anything GitLab must deliver.
 // notify is a CI post into Mattermost and does not use the project hook.
 func featuresNeedGitLabHook(features string) bool {
@@ -1186,10 +1249,20 @@ func (p *Plugin) subscribeCommand(ctx context.Context, parameters []string, chan
 			return subscriptionExamplesText(focusNotify), true
 		}
 		features := "merges,issues,tag"
+		rawFeatures := ""
 		if len(parameters) < 2 {
 			return missingOrgOrRepoFromSubscribeCommand, true
 		} else if len(parameters) > 2 {
-			features = subscription.NormalizeFeatures(strings.Join(parameters[2:], " "))
+			rawFeatures = strings.Join(parameters[2:], " ")
+			features = subscription.NormalizeFeatures(rawFeatures)
+		}
+		// * means every feature. With notify turned off, that still subscribes
+		// the other features instead of refusing the whole command.
+		if strings.TrimSpace(rawFeatures) == "*" && !config.EnableNotify {
+			features = omitNotifyFeature(features)
+		}
+		if refusal := p.notifySubscriptionRefusal(channelID, features, rawFeatures, config); refusal != "" {
+			return refusal, true
 		}
 		// Resolve namespace and project name
 		fullPath := normalizePath(parameters[1], config.GitlabURL)
@@ -1357,7 +1430,7 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 
 	subscriptionsAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [features]", "Subscribe the current channel to receive notifications from a project")
 	subscriptionsAdd.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	subscriptionsAdd.AddStaticListArgument("", false, []model.AutocompleteListItem{
+	subscriptionsAdd.AddStaticListArgument("", false, notifyFeatureSuggestions(config, []model.AutocompleteListItem{
 		{Item: "notify"},
 		{Item: "jobs"},
 		{Item: "merges,issues,tag"},
@@ -1375,7 +1448,7 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 		{Item: "merge_request_assigns"},
 		{Item: "issue_assigns"},
 		{Item: "*"},
-	})
+	}))
 	subscriptions.AddCommand(subscriptionsAdd)
 
 	subscriptionsDelete := model.NewAutocompleteData(commandDelete, "owner[/repo]", "Unsubscribe the current channel from a repository")
@@ -1384,12 +1457,12 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 
 	subscriptionsMessage := model.NewAutocompleteData(commandMessage, "owner[/repo] feature", "Open the message editor for a subscribed feature")
 	subscriptionsMessage.AddTextArgument("Project path", "owner[/repo]", "")
-	subscriptionsMessage.AddStaticListArgument("", true, []model.AutocompleteListItem{
+	subscriptionsMessage.AddStaticListArgument("", true, notifyFeatureSuggestions(config, []model.AutocompleteListItem{
 		{Item: "notify"},
 		{Item: "pipeline"},
 		{Item: "deployments"},
 		{Item: "releases"},
-	})
+	}))
 	subscriptions.AddCommand(subscriptionsMessage)
 
 	subscriptionsHelp := model.NewAutocompleteData("help", "[notify]", "What each subscription feature posts. Add notify for the CI post setup.")
@@ -1445,13 +1518,15 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 
 	gitlab.AddCommand(webhook)
 
-	notify := model.NewAutocompleteData("notify", "[command]", "Publish the CI variables a job uses to post a report")
-	notifyAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [all-branches]", "Publish MATTERMOST_URL and a notify token. Does not create a GitLab hook.")
-	notifyAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	notifyAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/notify-add/all-branches", false)
-	notify.AddCommand(notifyAdd)
-	notify.AddCommand(model.NewAutocompleteData("help", "", "How a CI job posts a report, and how that differs from a GitLab hook"))
-	gitlab.AddCommand(notify)
+	if config.EnableNotify {
+		notify := model.NewAutocompleteData("notify", "[command]", "Publish the CI variables a job uses to post a report")
+		notifyAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [all-branches]", "Publish MATTERMOST_URL and a notify token. Does not create a GitLab hook.")
+		notifyAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
+		notifyAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/notify-add/all-branches", false)
+		notify.AddCommand(notifyAdd)
+		notify.AddCommand(model.NewAutocompleteData("help", "", "How a CI job posts a report, and how that differs from a GitLab hook"))
+		gitlab.AddCommand(notify)
+	}
 
 	setup := model.NewAutocompleteData("setup", "[command]", "Available commands: oauth, webhook, announcement")
 	setup.RoleID = model.SystemAdminRoleId

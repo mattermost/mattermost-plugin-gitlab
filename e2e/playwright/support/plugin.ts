@@ -68,6 +68,11 @@ async function patchPluginSettings(client: Client4, patch: PluginSettingValues) 
 // installInstance. The legacy client id and secret are still required: the
 // plugin's configuration check rejects authenticated commands without them, and
 // its GitLab API client reads gitlaburl from these settings.
+export async function setNotifyEnabled(enabled: boolean) {
+    const {client} = await loginAdmin();
+    await patchPluginSettings(client, {enablenotify: enabled});
+}
+
 export async function configurePlugin(client: Client4) {
     const credentials = loadCredentials();
     await patchPluginSettings(client, {

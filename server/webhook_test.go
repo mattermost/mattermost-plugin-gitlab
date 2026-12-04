@@ -157,7 +157,7 @@ func TestEffectiveAccess(t *testing.T) {
 
 func TestHandleWebhookNotifyTokenDoesNotAuthorizeHookEvents(t *testing.T) {
 	const token = "abc123notifytoken"
-	p := &Plugin{configuration: &configuration{WebhookSecret: "secret"}}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "secret", EnableNotify: true}}
 	api := &plugintest.API{}
 	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group/proj"`), nil)
 	scopeRecord, marshalErr := json.Marshal(notifyScopeRecord{Token: token, Scope: "group/proj"})

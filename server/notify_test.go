@@ -85,7 +85,7 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -154,7 +154,7 @@ func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -264,7 +264,7 @@ func TestGroupNotifyTokenPostsToTheGroupSubscriptionOnly(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -315,8 +315,19 @@ func TestNotifyScopeStillUsedIsExact(t *testing.T) {
 	assert.True(t, notifyScopeStillUsed(subs, "group/proj"))
 }
 
-func TestHandleWebhookCINotifyRejectsBearerWithoutWebhookSecret(t *testing.T) {
+func TestHandleWebhookCINotifyRejectsWhenDisabled(t *testing.T) {
 	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret"}}
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"hi"}`))
+	req.Header.Set("X-Gitlab-Token", "hook-secret")
+	rec := httptest.NewRecorder()
+	p.handleWebhook(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "turned off")
+}
+
+func TestHandleWebhookCINotifyRejectsBearerWithoutWebhookSecret(t *testing.T) {
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}}
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"hi"}`))
 	req.Header.Set("Authorization", "Bearer mmgln_secret")
 	rec := httptest.NewRecorder()

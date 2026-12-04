@@ -92,6 +92,14 @@
                 "default": null
             },
             {
+                "key": "EnableNotify",
+                "display_name": "Enable Notify Posts:",
+                "type": "bool",
+                "help_text": "Let a CI job post a saved notify message. This stays off until you turn it on. Direct messages and group messages cannot subscribe to notify.",
+                "placeholder": "",
+                "default": false
+            },
+            {
                 "key": "EnableChildPipelineNotifications",
                 "display_name": "Enable Child Pipelines Notification:",
                 "type": "bool",

@@ -33,6 +33,9 @@ func (p *Plugin) messageCommand(ctx context.Context, parameters []string, channe
 	if feature != subscription.TemplateNotify && !subscription.TemplateFeature(feature) {
 		return "templates are available for pipeline, deployments, releases, and notify", true
 	}
+	if feature == subscription.TemplateNotify && !config.EnableNotify {
+		return notifyDisabledMessage, true
+	}
 
 	repository, sub, errMsg := p.loadMessageSubscription(ctx, info, config, channelID, path, feature)
 	if errMsg != "" {
@@ -52,6 +55,9 @@ func (p *Plugin) messageCommand(ctx context.Context, parameters []string, channe
 }
 
 func (p *Plugin) loadMessageSubscription(ctx context.Context, info *gitlab.UserInfo, config *configuration, channelID, path, feature string) (string, *subscription.Subscription, string) {
+	if feature == subscription.TemplateNotify && (config == nil || !config.EnableNotify) {
+		return "", nil, notifyDisabledMessage
+	}
 	fullPath := normalizePath(path, config.GitlabURL)
 	namespace, project, resolveErr := p.resolveNotifyPath(ctx, info, fullPath, config.EnablePrivateRepo)
 	if resolveErr != nil {

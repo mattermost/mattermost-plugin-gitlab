@@ -22,6 +22,16 @@ import (
 	mocks "github.com/mattermost/mattermost-plugin-gitlab/server/gitlab/mocks"
 )
 
+func TestMessageCommandRejectsNotifyWhenDisabled(t *testing.T) {
+	const userID = "mm-user"
+	p, _ := newMessageTemplatePlugin(t, userID, []byte(`{"Repositories":{}}`))
+	p.configuration.EnableNotify = false
+
+	message, ephemeral := p.messageCommand(context.Background(), []string{"group/proj", "notify"}, "chan", p.configuration, &gitlab.UserInfo{UserID: userID})
+	assert.Equal(t, notifyDisabledMessage, message)
+	assert.True(t, ephemeral)
+}
+
 func TestLoadMessageSubscriptionRequiresReporter(t *testing.T) {
 	const (
 		userID    = "mm-user"
@@ -143,7 +153,7 @@ func newMessageTemplatePlugin(t *testing.T, userID string, subscriptions []byte)
 	require.NoError(t, err)
 
 	p := new(Plugin)
-	p.configuration = &configuration{EncryptionKey: testEncryptionKey, GitlabURL: "https://gitlab.example.com/"}
+	p.configuration = &configuration{EncryptionKey: testEncryptionKey, GitlabURL: "https://gitlab.example.com/", EnableNotify: true}
 	p.gitlabClient = mocked
 
 	api := &plugintest.API{}

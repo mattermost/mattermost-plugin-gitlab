@@ -51,7 +51,7 @@ Features other than a notify-only list need a GitLab hook. The GitLab bot joins 
 
 ###### Notify
 
-Run ` + "`/gitlab subscriptions examples notify`" + ` for the setup, the JSON fields, and templates you can paste into the editor.
+Notify posts stay off until a system admin turns on Enable Notify Posts in the GitLab plugin settings. Run ` + "`/gitlab subscriptions examples notify`" + ` for the setup, the JSON fields, and templates you can paste into the editor.
 `)
 }
 
@@ -258,7 +258,7 @@ func notifyHelpText() string {
 	return strings.TrimSpace(`
 ###### Notify variables
 
-` + "`/gitlab notify add owner/repo`" + ` publishes ` + "`MATTERMOST_URL`" + ` and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` on that GitLab project or group. It does not create a GitLab hook. You need Maintainer or Owner on that project or group.
+` + "`/gitlab notify add owner/repo`" + ` publishes ` + "`MATTERMOST_URL`" + ` and ` + "`MATTERMOST_NOTIFY_TOKEN`" + ` on that GitLab project or group. It does not create a GitLab hook. You need Maintainer or Owner on that project or group. A system admin turns the feature on with Enable Notify Posts. It is off until then. Direct messages and group messages cannot subscribe to notify.
 
 Both variables are limited to protected branches and tags. ` + "`all-branches`" + ` publishes them for every branch, including feature branches.
 

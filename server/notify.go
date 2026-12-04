@@ -190,6 +190,10 @@ func (p *Plugin) ensureBotChannelMember(channelID string) error {
 // A notify token carries its own path. The post goes to subscriptions for that
 // path, so a group token cannot write into a child project's channel.
 func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte, tokenScope string) {
+	if !p.getConfiguration().EnableNotify {
+		http.Error(w, "Notify posts are turned off", http.StatusForbidden)
+		return
+	}
 	if len(body) > notifyMaxBodyBytes {
 		http.Error(w, "Bad request body", http.StatusRequestEntityTooLarge)
 		return

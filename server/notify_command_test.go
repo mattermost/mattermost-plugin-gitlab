@@ -64,6 +64,14 @@ func TestNotifyMovedFromWebhook(t *testing.T) {
 	assert.NotContains(t, notifyMovedFromWebhook([]string{"add", "group/proj", "notify,PipelineEvents"}), "notify add")
 }
 
+func TestNotifyAddRejectedWhenDisabled(t *testing.T) {
+	p := new(Plugin)
+	p.configuration = &configuration{}
+	message := p.newNotifyCommand().Execute(context.Background(), []string{"add", "group/proj"}, &gitlab.UserInfo{}, true)
+	assert.Equal(t, notifyDisabledMessage, message)
+	assert.Contains(t, p.newNotifyCommand().Execute(context.Background(), []string{"help"}, &gitlab.UserInfo{}, true), "Enable Notify Posts")
+}
+
 func TestNotifyAddPublishesVariables(t *testing.T) {
 	t.Run("protected", func(t *testing.T) {
 		message, got := runNotifyAdd(t, []string{"add", "group"})
@@ -106,6 +114,7 @@ func runNotifyAdd(t *testing.T, parameters []string) (string, []gitlab.CIVariabl
 	p.configuration = &configuration{
 		EncryptionKey: testEncryptionKey,
 		WebhookSecret: testConfiguredHookValue,
+		EnableNotify:  true,
 	}
 	api := &plugintest.API{}
 	api.On("GetConfig", mock.Anything).Return(conf)

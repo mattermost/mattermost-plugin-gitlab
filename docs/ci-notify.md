@@ -2,6 +2,8 @@
 
 `notify` is a channel subscription. A pipeline job writes the message and POSTs it to the plugin webhook. The plugin fills one saved template and posts it in Mattermost.
 
+The feature stays off until a system admin turns on **Enable Notify Posts** in the GitLab plugin settings. Direct messages and group messages cannot subscribe to it.
+
 GitLab's own job hook is a different feature, `jobs`. That hook posts one fixed status card. A notify request posts one message: the title named in the JSON.
 
 The post is written as the GitLab bot. Mattermost rejects that post unless the bot is in the channel, so `subscriptions add` adds the bot to the team and the channel. A notify-only subscription still does not need a GitLab project hook.

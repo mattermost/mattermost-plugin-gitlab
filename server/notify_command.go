@@ -20,6 +20,8 @@ const (
 	invalidNotifySubCommand    = "Invalid notify command. Available commands are add and help"
 	unknownNotifyOptionMessage = "Unknown notify option. The only option is all-branches."
 	notifyEmptySiteURLMessage  = "Unable to publish notify variables. The Mattermost Site URL is not set. Set it in the Admin Console."
+	notifyDisabledMessage      = "Notify posts are turned off. A system admin can turn on Enable Notify Posts in the GitLab plugin settings."
+	notifyChannelMessage       = "Notify subscriptions are only available in public and private channels. Direct messages and group messages cannot receive them."
 )
 
 // notifyCommand is /gitlab notify. It publishes the CI variables a job uses to
@@ -46,6 +48,9 @@ func (c *notifyCommand) Execute(ctx context.Context, parameters []string, info *
 	case "help":
 		return notifyHelpText()
 	case commandAdd:
+		if !c.plugin.getConfiguration().EnableNotify {
+			return notifyDisabledMessage
+		}
 		return c.add(ctx, parameters[1:], info, enablePrivateRepo)
 	default:
 		return invalidNotifySubCommand
