@@ -29,14 +29,17 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	GitlabURL                        string `json:"gitlaburl"`
-	GitlabOAuthClientID              string `json:"gitlaboauthclientid"`
-	GitlabOAuthClientSecret          string `json:"gitlaboauthclientsecret"`
-	DefaultInstanceName              string `json:"defaultinstancename"`
-	WebhookSecret                    string `json:"webhooksecret"`
-	EncryptionKey                    string `json:"encryptionkey"`
-	GitlabGroup                      string `json:"gitlabgroup"`
-	EnablePrivateRepo                bool   `json:"enableprivaterepo"`
+	GitlabURL               string `json:"gitlaburl"`
+	GitlabOAuthClientID     string `json:"gitlaboauthclientid"`
+	GitlabOAuthClientSecret string `json:"gitlaboauthclientsecret"`
+	DefaultInstanceName     string `json:"defaultinstancename"`
+	WebhookSecret           string `json:"webhooksecret"`
+	EncryptionKey           string `json:"encryptionkey"`
+	GitlabGroup             string `json:"gitlabgroup"`
+	EnablePrivateRepo       bool   `json:"enableprivaterepo"`
+	// EnableNotify is the opt-in for CI notify posts. It stays off so an upgrade
+	// does not start accepting those posts until an admin turns it on.
+	EnableNotify                     bool   `json:"enablenotify"`
 	EnableCodePreview                string `json:"enablecodepreview"`
 	UsePreregisteredApplication      bool   `json:"usepreregisteredapplication"`
 	EnableChildPipelineNotifications bool   `json:"enablechildpipelinenotifications"`

@@ -200,7 +200,7 @@ test.describe('subscriptions', () => {
 
         // # Run subscription commands without a subcommand or repository, and delete an unknown subscription
         // * Verify each replies with its usage error
-        await runCommandExpecting(channelsPage, '/gitlab subscriptions', 'Invalid subscribe command. Available commands are add, delete, and list');
+        await runCommandExpecting(channelsPage, '/gitlab subscriptions', 'Invalid subscribe command. Available commands are add, delete, list, message, help, and examples');
         await runCommandExpecting(channelsPage, '/gitlab subscriptions add', 'Please provide the owner[/repo]');
         await runCommandExpecting(channelsPage, '/gitlab subscriptions delete', 'Please specify a repository.');
         await runCommandExpecting(channelsPage, '/gitlab subscriptions delete e2e-missing/repo', 'Subscription not found, please check repository name.');

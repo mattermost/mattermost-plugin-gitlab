@@ -43,8 +43,13 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
 	* label:"<label-1-name>","<label-2-name>" - must include "merges" or "issues" in feature list when using labels
 	* deployments - includes deployments
 	* releases - includes releases
+	* notify - lets a CI job post its own message to this channel. Not a GitLab hook event
+    * |*| - every feature above, including notify. Opens the notify editor
     * Defaults to "merges,issues,tag"
+* |/gitlab subscriptions help| - What each subscription feature posts, including notify
+* |/gitlab subscriptions examples| - Copy-paste setups. |examples notify| is the CI post setup
 * |/gitlab subscriptions delete owner/repo| - Unsubscribe the current channel from a repository
+* |/gitlab subscriptions message owner[/repo] pipeline|deployments|releases|notify| - Open the dialog that edits the {{key}} wording. Requires Reporter or higher on that GitLab project or group. A public project does not waive the role. Notify can hold several titled messages. The command never saves the wording itself. Jobs always use the standard card.
 * |/gitlab pipelines run [owner]/repo [ref]| - Run a pipeline for specific repository and ref (branch/tag)
 * |/gitlab me| - Display the connected GitLab account
 * |/gitlab settings [setting] [value]| - Update your user settings
@@ -70,6 +75,9 @@ const commandHelp = `* |/gitlab connect| - Connect your Mattermost account to yo
 	 * SSLverification
   * |url| is the URL that will be called when triggered. Defaults to this plugins URL
   * |token| Secret token. Required when |url| is set to a custom URL. Defaults to secret token used in plugin's settings when using this plugins URL.
+* |/gitlab webhook help| - What each hook option delivers, and how that lines up with a subscription feature
+* |/gitlab notify add owner[/repo] [all-branches]| - Publish MATTERMOST_URL and a notify token for a CI job. Does not create a GitLab hook. |all-branches| publishes them for every branch. Leave it out for protected branches and tags. Running it again replaces the token.
+* |/gitlab notify help| - How the CI job posts a report
 * |/gitlab about| - Display build information about the plugin
 `
 
@@ -89,16 +97,17 @@ const (
 
 	projectNotFoundMessage = "Unable to find project with namespace: "
 
-	invalidSubscribeSubCommand           = "Invalid subscribe command. Available commands are add, delete, and list"
+	invalidSubscribeSubCommand           = "Invalid subscribe command. Available commands are add, delete, list, message, help, and examples"
 	missingOrgOrRepoFromSubscribeCommand = "Please provide the owner[/repo]"
 
 	invalidPipelinesSubCommand = "Invalid pipelines command. Available commands are run, list"
 )
 
 const (
-	commandAdd    = "add"
-	commandDelete = "delete"
-	commandList   = "list"
+	commandAdd     = "add"
+	commandDelete  = "delete"
+	commandList    = "list"
+	commandMessage = "message"
 
 	commandRun = "run"
 )
@@ -116,7 +125,7 @@ func (p *Plugin) getCommand(config *configuration) (*model.Command, error) {
 	return &model.Command{
 		Trigger:              "gitlab",
 		AutoComplete:         true,
-		AutoCompleteDesc:     "Available commands: connect, disconnect, instance, todo, subscriptions, me, pipelines, settings, webhook, setup, help, about",
+		AutoCompleteDesc:     "Available commands: connect, disconnect, instance, todo, subscriptions, me, pipelines, settings, webhook, notify, setup, help, about",
 		AutoCompleteHint:     "[command]",
 		AutocompleteData:     p.getAutocompleteData(config),
 		AutocompleteIconData: iconData,
@@ -205,6 +214,7 @@ func (p *Plugin) ExecuteCommand(c *plugin.Context, args *model.CommandArgs) (res
 		"me":            p.handleMe,
 		"settings":      p.handleSettings,
 		"webhook":       p.handleWebhookHandler,
+		"notify":        p.handleNotify,
 		"pipelines":     p.handlePipelines,
 	}
 	if handler, ok := authenticatedHandlers[action]; ok {
@@ -420,6 +430,9 @@ func (p *Plugin) handleSetup(args *model.CommandArgs, parameters []string) (*mod
 func (p *Plugin) handleSubscribe(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {
 	config := p.getConfiguration()
 	message, isEphemeralPost := p.subscribeCommand(ctx, parameters, args.ChannelId, config, info)
+	if message == "" {
+		return &model.CommandResponse{}, nil
+	}
 	return p.getCommandResponse(args, message, isEphemeralPost), nil
 }
 
@@ -569,6 +582,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 	subCommand := parameters[0]
 
 	switch subCommand {
+	case "help":
+		return webhookHelpText()
 	case commandList:
 		if len(parameters) != 2 {
 			return unknownActionMessage
@@ -644,35 +659,52 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 		if len(parameters) < 2 {
 			return unknownActionMessage
 		}
+		if moved := notifyMovedFromWebhook(parameters); moved != "" {
+			return moved
+		}
 
 		siteURL := getSiteURL(p.client)
 		if siteURL == "" {
 			return newWebhookEmptySiteURLmessage
 		}
+		if len(parameters) > 5 {
+			return unknownActionMessage
+		}
+
+		var triggers, hookURL, hookToken string
+		if len(parameters) > 2 {
+			triggers = parameters[2]
+		}
+		if len(parameters) > 3 {
+			hookURL = parameters[3]
+		}
+		if len(parameters) > 4 {
+			hookToken = parameters[4]
+		}
 
 		defaultURL := fmt.Sprintf("%v/%s", siteURL, inboundWebhookURL)
 		urlPath := defaultURL
-		if len(parameters) > 3 {
-			urlPath = parameters[3]
+		if hookURL != "" {
+			urlPath = hookURL
 		}
 
 		// See MM-71596
 		if strings.TrimSuffix(urlPath, "/") == defaultURL {
 			urlPath = defaultURL
-		} else if len(parameters) <= 4 {
+		} else if hookToken == "" {
 			return customWebhookURLTokenRequiredMessage
 		}
 
 		// default to all triggers unless specified
-		hookOptions := parseTriggers("*")
-		if len(parameters) > 2 {
-			triggersCsv := parameters[2]
-			hookOptions = parseTriggers(triggersCsv)
+		triggersCsv := "*"
+		if triggers != "" {
+			triggersCsv = triggers
 		}
+		hookOptions := parseTriggers(triggersCsv)
 		hookOptions.URL = urlPath
 
-		if len(parameters) > 4 {
-			hookOptions.Token = parameters[4]
+		if hookToken != "" {
+			hookOptions.Token = hookToken
 		} else {
 			hookOptions.Token = p.getConfiguration().WebhookSecret
 		}
@@ -896,8 +928,100 @@ func (p *Plugin) subscriptionsListCommand(channelID string) string {
 	}
 	for _, sub := range subs {
 		txt += fmt.Sprintf("* `%s` - %s\n", strings.Trim(sub.Repository, "/"), sub.Features)
+		notifyState := "off"
+		if sub.Notify() {
+			notifyState = "on"
+		}
+		txt += fmt.Sprintf("  notify: %s\n", notifyState)
+		if len(sub.NotifyMessages) > 0 {
+			txt += "  notify messages:\n"
+			for _, message := range sub.NotifyMessages {
+				txt += fmt.Sprintf("  * %s\n", message.Title)
+			}
+		}
+		for _, feature := range []string{subscription.TemplatePipeline, subscription.TemplateDeployments, subscription.TemplateReleases} {
+			if tmpl := sub.Template(feature); tmpl != "" {
+				txt += fmt.Sprintf("  %s: `%s`\n", feature, tmpl)
+			}
+		}
 	}
 	return txt
+}
+
+// notifySubscriptionRefusal stops a notify subscription that the channel cannot
+// receive, or that the admin has not turned on. The delivery check in
+// ensureBotInChannel stays in place for a subscription that already exists.
+func (p *Plugin) notifySubscriptionRefusal(channelID, features, rawFeatures string, config *configuration) string {
+	if !explicitNotifyFeature(features) {
+		return ""
+	}
+	if config == nil || !config.EnableNotify {
+		return notifyDisabledMessage
+	}
+	channel, err := p.client.Channel.Get(channelID)
+	if err != nil || channel == nil {
+		return "Couldn't check this channel, so the notify subscription was not saved."
+	}
+	switch channel.Type {
+	case model.ChannelTypeOpen, model.ChannelTypePrivate:
+		return ""
+	case model.ChannelTypeDirect, model.ChannelTypeGroup:
+		message := notifyChannelMessage
+		if strings.TrimSpace(rawFeatures) == "*" {
+			message += " * includes notify, so list the other features you want instead."
+		}
+		return message
+	default:
+		return notifyChannelMessage
+	}
+}
+
+func notifyFeatureSuggestions(config *configuration, items []model.AutocompleteListItem) []model.AutocompleteListItem {
+	if config != nil && config.EnableNotify {
+		return items
+	}
+	kept := make([]model.AutocompleteListItem, 0, len(items))
+	for _, item := range items {
+		if item.Item == subscription.TemplateNotify {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+func explicitNotifyFeature(features string) bool {
+	for feature := range strings.SplitSeq(features, ",") {
+		if strings.TrimSpace(feature) == subscription.TemplateNotify {
+			return true
+		}
+	}
+	return false
+}
+
+func omitNotifyFeature(features string) string {
+	kept := make([]string, 0)
+	for feature := range strings.SplitSeq(features, ",") {
+		feature = strings.TrimSpace(feature)
+		if feature == "" || feature == subscription.TemplateNotify {
+			continue
+		}
+		kept = append(kept, feature)
+	}
+	return strings.Join(kept, ",")
+}
+
+// featuresNeedGitLabHook reports whether the feature list includes anything GitLab must deliver.
+// notify is a CI post into Mattermost and does not use the project hook.
+func featuresNeedGitLabHook(features string) bool {
+	for feature := range strings.SplitSeq(features, ",") {
+		feature = strings.TrimSpace(feature)
+		if feature == "" || feature == "notify" || strings.HasPrefix(feature, "label:") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // subscriptionsAddCommand subscripes to A GitLab Project
@@ -986,18 +1110,22 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 
 	var hasHook bool
 	hasHookError := false
-	if project != "" {
+	// A notify-only subscription has nothing for GitLab to deliver.
+	switch {
+	case featuresNeedGitLabHook(features) && project != "":
 		hasHook, err = p.HasProjectHook(ctx, info, namespace, project)
 		if err != nil {
 			p.client.Log.Debug("Unable to fetch project webhook data", "Error", err.Error())
 			hasHookError = true
 		}
-	} else {
+	case featuresNeedGitLabHook(features):
 		hasHook, err = p.HasGroupHook(ctx, info, namespace)
 		if err != nil {
 			p.client.Log.Debug("Unable to fetch group webhook data", "Error", err.Error())
 			hasHookError = true
 		}
+	default:
+		hasHook = true
 	}
 
 	hookErrorMessage := ""
@@ -1012,6 +1140,33 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 	}
 
 	p.sendChannelSubscriptionsUpdated(updatedSubscriptions, channelID)
+
+	probe := &subscription.Subscription{Features: features}
+	// Hook cards and notify cards are both posted as the GitLab bot.
+	if featuresNeedGitLabHook(features) || probe.HasFeature(subscription.TemplateNotify) {
+		if joinErr := p.ensureBotInChannel(channelID); joinErr != nil {
+			p.client.Log.Warn("gitlab bot could not join subscribed channel", "channel_id", channelID, "err", joinErr.Error())
+			hookStatusMessage += "\nThe GitLab bot could not join this channel, so posts will fail until that is fixed: " + joinErr.Error()
+		}
+	}
+
+	repository := fullPathFromNamespaceAndProject(namespace, project)
+	shown := strings.Trim(repository, "/")
+	if probe.HasFeature(subscription.TemplateNotify) {
+		if !p.permissionToEditTemplate(ctx, info.UserID, namespace, project) {
+			hookStatusMessage += "\n" + templateEditPermissionMessage
+		} else {
+			sub, findErr := p.findChannelSubscription(channelID, repository)
+			if findErr != nil {
+				p.client.Log.Warn("subscribed, but could not open the notify message dialog", "err", findErr.Error())
+			} else {
+				if sub == nil {
+					sub = &subscription.Subscription{}
+				}
+				p.openMessageTemplateModal(info.UserID, channelID, shown, subscription.TemplateNotify, subscription.DefaultTemplate(subscription.TemplateNotify), subscription.TemplateHelp(subscription.TemplateNotify), sub.NotifyMessagesForEdit(), subscription.DefaultTemplate(subscription.TemplateNotify))
+			}
+		}
+	}
 
 	return fmt.Sprintf("Successfully subscribed to %s.%s", fullPath, hookStatusMessage)
 }
@@ -1076,19 +1231,45 @@ func (p *Plugin) subscribeCommand(ctx context.Context, parameters []string, chan
 	subcommand := parameters[0]
 
 	switch subcommand {
+	case "help":
+		if subscriptionHelpFocus(parameters[1:]) == "notify" {
+			return subscriptionExamplesText(true), true
+		}
+		return subscriptionHelpText(), true
+	case "examples":
+		return subscriptionExamplesText(subscriptionHelpFocus(parameters[1:]) == "notify"), true
 	case commandList:
 		return p.subscriptionsListCommand(channelID), true
 	case commandAdd:
+		if len(parameters) >= 2 && (parameters[1] == "help" || parameters[1] == "examples") {
+			focusNotify := subscriptionHelpFocus(parameters[2:]) == "notify"
+			if parameters[1] == "help" && !focusNotify {
+				return subscriptionHelpText(), true
+			}
+			return subscriptionExamplesText(focusNotify), true
+		}
 		features := "merges,issues,tag"
+		rawFeatures := ""
 		if len(parameters) < 2 {
 			return missingOrgOrRepoFromSubscribeCommand, true
 		} else if len(parameters) > 2 {
-			features = strings.Join(parameters[2:], " ")
+			rawFeatures = strings.Join(parameters[2:], " ")
+			features = subscription.NormalizeFeatures(rawFeatures)
+		}
+		// * means every feature. With notify turned off, that still subscribes
+		// the other features instead of refusing the whole command.
+		if strings.TrimSpace(rawFeatures) == "*" && !config.EnableNotify {
+			features = omitNotifyFeature(features)
+		}
+		if refusal := p.notifySubscriptionRefusal(channelID, features, rawFeatures, config); refusal != "" {
+			return refusal, true
 		}
 		// Resolve namespace and project name
 		fullPath := normalizePath(parameters[1], config.GitlabURL)
 
 		return p.subscriptionsAddCommand(ctx, info, config, fullPath, channelID, features), false
+	case commandMessage:
+		return p.messageCommand(ctx, parameters[1:], channelID, config, info)
 	case commandDelete:
 		if len(parameters) < 2 {
 			return specifyRepositoryMessage, true
@@ -1242,19 +1423,52 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	issueCreate := model.NewAutocompleteData("create", "[title]", "Open a dialog to create a new issue in Gitlab, using the title if provided")
 	issue.AddCommand(issueCreate)
 
-	subscriptions := model.NewAutocompleteData("subscriptions", "[command]", "Available commands: Add, List, Delete")
+	subscriptions := model.NewAutocompleteData("subscriptions", "[command]", "Available commands: Add, List, Delete, Message, Help, Examples")
 
 	subscriptionsList := model.NewAutocompleteData(commandList, "", "List current channel subscriptions")
 	subscriptions.AddCommand(subscriptionsList)
 
 	subscriptionsAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [features]", "Subscribe the current channel to receive notifications from a project")
 	subscriptionsAdd.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	subscriptionsAdd.AddTextArgument("comma-delimited list of features to subscribe to: issues, confidential_issues, merges, pushes, issue_comments, merge_request_comments, merge_request_assigns, issue_assigns, pipeline, tag, pull_reviews, label:<labelName>, deployments, releases", "[features] (optional)", `/[^,-\s]+(,[^,-\s]+)*/`)
+	subscriptionsAdd.AddStaticListArgument("", false, notifyFeatureSuggestions(config, []model.AutocompleteListItem{
+		{Item: "notify"},
+		{Item: "jobs"},
+		{Item: "merges,issues,tag"},
+		{Item: "pipeline"},
+		{Item: "deployments"},
+		{Item: "releases"},
+		{Item: "pushes"},
+		{Item: "issues"},
+		{Item: "merges"},
+		{Item: "tag"},
+		{Item: "issue_comments"},
+		{Item: "merge_request_comments"},
+		{Item: "pull_reviews"},
+		{Item: "confidential_issues"},
+		{Item: "merge_request_assigns"},
+		{Item: "issue_assigns"},
+		{Item: "*"},
+	}))
 	subscriptions.AddCommand(subscriptionsAdd)
 
 	subscriptionsDelete := model.NewAutocompleteData(commandDelete, "owner[/repo]", "Unsubscribe the current channel from a repository")
 	subscriptionsDelete.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
 	subscriptions.AddCommand(subscriptionsDelete)
+
+	subscriptionsMessage := model.NewAutocompleteData(commandMessage, "owner[/repo] feature", "Open the message editor for a subscribed feature")
+	subscriptionsMessage.AddTextArgument("Project path", "owner[/repo]", "")
+	subscriptionsMessage.AddStaticListArgument("", true, notifyFeatureSuggestions(config, []model.AutocompleteListItem{
+		{Item: "notify"},
+		{Item: "pipeline"},
+		{Item: "deployments"},
+		{Item: "releases"},
+	}))
+	subscriptions.AddCommand(subscriptionsMessage)
+
+	subscriptionsHelp := model.NewAutocompleteData("help", "[notify]", "What each subscription feature posts. Add notify for the CI post setup.")
+	subscriptions.AddCommand(subscriptionsHelp)
+	subscriptionsExamples := model.NewAutocompleteData("examples", "[notify]", "Copy-paste setups. notify shows the CI post setup.")
+	subscriptions.AddCommand(subscriptionsExamples)
 
 	gitlab.AddCommand(subscriptions)
 
@@ -1288,19 +1502,31 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	settings.AddStaticListArgument("New value", true, value)
 	gitlab.AddCommand(settings)
 
-	webhook := model.NewAutocompleteData("webhook", "[command]", "Available Commands: list, add")
+	webhook := model.NewAutocompleteData("webhook", "[command]", "Available Commands: list, add, help")
 	webhookList := model.NewAutocompleteData(commandList, "owner/[repo]", "List existing project or group webhooks")
 	webhookList.AddTextArgument("Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
 	webhook.AddCommand(webhookList)
 
 	webhookAdd := model.NewAutocompleteData(commandAdd, "owner/[repo] [options] [url] [token]", "Add a project or group webhook")
 	webhookAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
-	webhookAdd.AddTextArgument("[Optional] options: comma-delimited list of actions to trigger a webhook, defaults to all with SSL verification", "[* or *noSSL] or [PushEvents,][TagPushEvents,][Comments,][ConfidentialComments,][IssuesEvents,][ConfidentialIssuesEvents,][MergeRequestsEvents,][JobEvents,][PipelineEvents,][WikiPageEvents,][SSLverification]", "")
-	webhookAdd.AddTextArgument("[Optional] url: URL to be triggered triggered. Defaults to this plugins URL", "[url]", "")
-	webhookAdd.AddTextArgument("[Optional] token: Secret for webhook. Required for custom URLs. Defaults to token used in plugin's settings when using this plugins URL.", "[token]", "")
+	// Loaded from the plugin so the event list closes once * or *noSSL is finished.
+	webhookAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/webhook-add/events", true)
+	webhookAdd.AddTextArgument("Where GitLab sends the hook. Leave this out to use this plugin's webhook URL. Set it only to send the hook somewhere else.", "[url]", "")
+	webhookAdd.AddTextArgument("Secret sent with a custom URL. Required only when the URL above is not this plugin.", "[token]", "")
 	webhook.AddCommand(webhookAdd)
+	webhook.AddCommand(model.NewAutocompleteData("help", "", "What each webhook option delivers, and how it lines up with a subscription"))
 
 	gitlab.AddCommand(webhook)
+
+	if config.EnableNotify {
+		notify := model.NewAutocompleteData("notify", "[command]", "Publish the CI variables a job uses to post a report")
+		notifyAdd := model.NewAutocompleteData(commandAdd, "owner[/repo] [all-branches]", "Publish MATTERMOST_URL and a notify token. Does not create a GitLab hook.")
+		notifyAdd.AddTextArgument("Group or Project path: includes user or group name with optional slash project name", "owner[/repo]", "")
+		notifyAdd.AddDynamicListArgument("", "plugins/"+manifest.Id+"/api/v1/autocomplete/notify-add/all-branches", false)
+		notify.AddCommand(notifyAdd)
+		notify.AddCommand(model.NewAutocompleteData("help", "", "How a CI job posts a report, and how that differs from a GitLab hook"))
+		gitlab.AddCommand(notify)
+	}
 
 	setup := model.NewAutocompleteData("setup", "[command]", "Available commands: oauth, webhook, announcement")
 	setup.RoleID = model.SystemAdminRoleId

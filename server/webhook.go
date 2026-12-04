@@ -14,6 +14,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	gitlabLib "github.com/xanzy/go-gitlab"
@@ -77,14 +78,35 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	config := p.getConfiguration()
 
 	signature := r.Header.Get("X-Gitlab-Token")
-	if subtle.ConstantTimeCompare([]byte(config.WebhookSecret), []byte(signature)) != 1 {
+	webhookAuthed := subtle.ConstantTimeCompare([]byte(config.WebhookSecret), []byte(signature)) == 1
+	// A token that is not the Webhook Secret cannot deliver a GitLab hook event.
+	// Reject that before reading the body. A notify post is still limited to notifyMaxBodyBytes.
+	if !webhookAuthed && r.Header.Get("X-Gitlab-Event") != "" {
+		http.Error(w, "Not authorized", http.StatusUnauthorized)
+		return
+	}
+	bodyLimit := int64(maxWebhookRequestBodySize)
+	if !webhookAuthed {
+		bodyLimit = notifyMaxBodyBytes
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
+	if err != nil {
+		http.Error(w, "Bad request body", requestBodyErrorStatus(err))
+		return
+	}
+
+	if !webhookAuthed {
+		// A notify token is not the hook secret. It can post a CI report for its own path, and nothing else.
+		if scope, ok := p.notifyTokenScope(signature, body); ok && r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) {
+			p.handleCINotify(w, body, scope)
+			return
+		}
 		http.Error(w, "Not authorized", http.StatusUnauthorized)
 		return
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookRequestBodySize))
-	if err != nil {
-		http.Error(w, "Bad request body", requestBodyErrorStatus(err))
+	if r.Header.Get("X-Gitlab-Event") == "" && looksLikeCINotify(body) {
+		p.handleCINotify(w, body, "")
 		return
 	}
 
@@ -362,6 +384,60 @@ func (p *Plugin) permissionToSubscribe(ctx context.Context, userID, namespace, p
 	}
 
 	return effectiveAccess(result.Permissions) > gitlabLib.GuestPermissions
+}
+
+const templateEditPermissionMessage = "You need Reporter or higher on this GitLab project or group to edit its message templates."
+
+// permissionToEditTemplate reports whether the user may change wording the GitLab bot posts.
+// Reporter or higher is required. Public visibility does not count, and a group path is checked
+// the same way, including access inherited from a parent group. A lookup error denies the edit.
+func (p *Plugin) permissionToEditTemplate(ctx context.Context, userID, namespace, project string) bool {
+	if userID == "" {
+		return false
+	}
+	if project != "" {
+		return p.permissionToEditProjectTemplate(ctx, userID, namespace, project)
+	}
+	return p.permissionToEditGroupTemplate(ctx, userID, namespace)
+}
+
+func (p *Plugin) permissionToEditProjectTemplate(ctx context.Context, userID, namespace, project string) bool {
+	result := p.fetchProjectAsUser(ctx, userID, namespace, project)
+	if result == nil {
+		return false
+	}
+	// Subscribe still accepts anything above Guest. Planner is 15, so that
+	// comparison would let a Planner rewrite the bot's wording.
+	return effectiveAccess(result.Permissions) >= gitlabLib.ReporterPermissions
+}
+
+func (p *Plugin) permissionToEditGroupTemplate(ctx context.Context, userID, group string) bool {
+	group = strings.Trim(strings.TrimSpace(group), "/")
+	if userID == "" || group == "" {
+		return false
+	}
+	if err := p.isNamespaceAllowed(group); err != nil {
+		return false
+	}
+	info, apiErr := p.getGitlabUserInfoByMattermostID(userID)
+	if apiErr != nil {
+		return false
+	}
+	var level gitlabLib.AccessLevelValue
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		got, accessErr := p.getGitlabClient().GroupAccessLevel(ctx, info, token, group)
+		if accessErr != nil {
+			return accessErr
+		}
+		level = got
+		return nil
+	})
+	if err != nil {
+		p.client.Log.Warn("Can't confirm group access for a message template", "err", err.Error(), "group", group)
+		return false
+	}
+	// Planner is 15. Anything short of Reporter stays on the subscription path.
+	return level >= gitlabLib.ReporterPermissions
 }
 
 // fetchProjectAsUser loads a project using the given Mattermost user's GitLab

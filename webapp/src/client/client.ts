@@ -49,6 +49,10 @@ export default class Client {
         return this.doPost(`${this.url}/issue`, payload);
     };
 
+    saveMessageTemplate = async (payload: {channel_id: string, path: string, feature: string, template: string, messages?: {title: string, template: string}[], clear: boolean}) => {
+        return this.doPost<{message: string}>(`${this.url}/subscription/message`, payload);
+    };
+
     attachCommentToIssue = async (payload: CommentBody) => {
         return this.doPost(`${this.url}/attachcommenttoissue`, payload);
     };
