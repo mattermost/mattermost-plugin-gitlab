@@ -1,7 +1,7 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {execFileSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -86,9 +86,25 @@ export async function configurePlugin(client: Client4) {
     });
 }
 
-export function bootstrapGitlab() {
-    execFileSync(path.join(E2E_DIR, 'scripts/ensure-hosts.sh'), {stdio: 'inherit'});
-    execFileSync(path.join(E2E_DIR, 'scripts/bootstrap-gitlab.sh'), {stdio: 'inherit'});
+// Async on purpose: a sync child blocks the event loop past Mattermost's 60s
+// idle timeout, and the next fetch reuses the socket the server already closed.
+function runScript(name: string) {
+    return new Promise<void>((resolve, reject) => {
+        const child = spawn(path.join(E2E_DIR, 'scripts', name), {stdio: 'inherit'});
+        child.on('error', reject);
+        child.on('exit', (code, signal) => {
+            if (code === 0) {
+                resolve();
+                return;
+            }
+            reject(new Error(`${name} exited with ${signal ?? code}`));
+        });
+    });
+}
+
+export async function bootstrapGitlab() {
+    await runScript('ensure-hosts.sh');
+    await runScript('bootstrap-gitlab.sh');
 }
 
 // ensureTeam keeps a single team so the channel-header GitLab buttons render.
@@ -126,7 +142,7 @@ export async function prepareStack() {
     const {client} = await loginAdmin();
     await ensureTeam(client);
     await ensureRegularUser(client);
-    bootstrapGitlab();
+    await bootstrapGitlab();
 }
 
 // installAndConfigurePlugin installs a bundle and sets it up the way an admin would:
