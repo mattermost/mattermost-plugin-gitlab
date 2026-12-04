@@ -31,11 +31,36 @@ const (
 	allBranchesNotifyHelp = "Jobs on every branch can see the token, including feature branches. Leave this out so only a protected branch or tag can post the report."
 )
 
-// notifyScopeRecord keeps the token for one group or project. The token is also
-// stored by its hash so a request can be checked without scanning every scope.
+// notifyScopeRecord keeps the credential for one group or project. The lookup
+// key is already a hash of the token. The record stores that same hash, not the
+// raw token, so a copy of PluginKeyValueStore is not a usable credential.
+// Token is only read from rows written before the hash. A match rewrites the row.
 type notifyScopeRecord struct {
-	Token string `json:"token"`
-	Scope string `json:"scope"`
+	Token     string `json:"token,omitempty"`
+	TokenHash string `json:"token_hash,omitempty"`
+	Scope     string `json:"scope"`
+}
+
+func (rec notifyScopeRecord) matchesToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	if rec.TokenHash != "" {
+		return rec.TokenHash == hashNotifyKey(token)
+	}
+	return rec.Token != "" && rec.Token == token
+}
+
+// tokenHash is the notify_tok_ key suffix for this row. Legacy rows stored the
+// raw token, and that lookup key was already hashNotifyKey(token).
+func (rec notifyScopeRecord) tokenHash() string {
+	if rec.TokenHash != "" {
+		return rec.TokenHash
+	}
+	if rec.Token == "" {
+		return ""
+	}
+	return hashNotifyKey(rec.Token)
 }
 
 // webhookEventAutocompleteItems is the event list. After * or *noSSL is
@@ -98,8 +123,9 @@ func generateNotifyToken() (string, error) {
 // stageNotifyToken writes the lookup for a new token and leaves the current
 // scope record in place. The new token cannot authorize until commitNotifyToken
 // points the record at it, so a failed GitLab write can drop the staged lookup
-// and the previous token keeps working.
-func (p *Plugin) stageNotifyToken(scope string) (token, oldToken string, err error) {
+// and the previous token keeps working. oldTokenHash is the notify_tok_ suffix
+// to delete on commit, including for a row that still holds the raw token.
+func (p *Plugin) stageNotifyToken(scope string) (token, oldTokenHash string, err error) {
 	scope = strings.Trim(strings.TrimSpace(scope), "/")
 	var rec notifyScopeRecord
 	if readErr := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); readErr != nil {
@@ -107,7 +133,7 @@ func (p *Plugin) stageNotifyToken(scope string) (token, oldToken string, err err
 		rec = notifyScopeRecord{}
 	}
 	if rec.Scope == scope {
-		oldToken = rec.Token
+		oldTokenHash = rec.tokenHash()
 	}
 	token, err = generateNotifyToken()
 	if err != nil {
@@ -116,20 +142,21 @@ func (p *Plugin) stageNotifyToken(scope string) (token, oldToken string, err err
 	if _, err = p.client.KV.Set(notifyTokenPrefix+hashNotifyKey(token), scope); err != nil {
 		return "", "", errors.Wrap(err, "failed to store notify credential")
 	}
-	return token, oldToken, nil
+	return token, oldTokenHash, nil
 }
 
 // commitNotifyToken makes the staged token the one that authorizes this scope,
-// then removes the previous lookup. A lookup that the record does not name cannot
-// authorize, including when this delete fails.
-func (p *Plugin) commitNotifyToken(scope, token, oldToken string) error {
+// then removes the previous lookup. oldTokenHash is the notify_tok_ suffix of
+// the previous token, not the raw token. A lookup that the record does not name
+// cannot authorize, including when this delete fails.
+func (p *Plugin) commitNotifyToken(scope, token, oldTokenHash string) error {
 	scope = strings.Trim(strings.TrimSpace(scope), "/")
-	rec := notifyScopeRecord{Token: token, Scope: scope}
+	rec := notifyScopeRecord{TokenHash: hashNotifyKey(token), Scope: scope}
 	if _, err := p.client.KV.Set(notifyScopePrefix+hashNotifyKey(scope), rec); err != nil {
 		return errors.Wrap(err, "failed to store notify credential")
 	}
-	if oldToken != "" && oldToken != token {
-		if err := p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(oldToken)); err != nil {
+	if oldTokenHash != "" && oldTokenHash != rec.TokenHash {
+		if err := p.client.KV.Delete(notifyTokenPrefix + oldTokenHash); err != nil {
 			p.client.Log.Warn("failed to delete previous notify token", "err", err.Error())
 		}
 	}
@@ -156,10 +183,11 @@ func (p *Plugin) deleteNotifyCredential(scope string) error {
 	if err := p.client.KV.Get(key, &rec); err != nil {
 		return err
 	}
-	if rec.Token == "" || rec.Scope != scope {
+	tokenHash := rec.tokenHash()
+	if tokenHash == "" || rec.Scope != scope {
 		return nil
 	}
-	if err := p.client.KV.Delete(notifyTokenPrefix + hashNotifyKey(rec.Token)); err != nil {
+	if err := p.client.KV.Delete(notifyTokenPrefix + tokenHash); err != nil {
 		return err
 	}
 	return p.client.KV.Delete(key)
@@ -179,8 +207,15 @@ func (p *Plugin) notifyTokenScope(token string, body []byte) (string, bool) {
 	}
 	scope = strings.Trim(strings.TrimSpace(scope), "/")
 	var rec notifyScopeRecord
-	if err := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); err != nil || rec.Scope != scope || rec.Token != token {
+	if err := p.client.KV.Get(notifyScopePrefix+hashNotifyKey(scope), &rec); err != nil || rec.Scope != scope || !rec.matchesToken(token) {
 		return "", false
+	}
+	if rec.TokenHash == "" {
+		// A database copy of the old row was the credential itself. Leave only the hash.
+		rewritten := notifyScopeRecord{TokenHash: hashNotifyKey(token), Scope: scope}
+		if _, err := p.client.KV.Set(notifyScopePrefix+hashNotifyKey(scope), rewritten); err != nil {
+			p.client.Log.Warn("failed to hash stored notify token", "err", err.Error())
+		}
 	}
 	req, err := parseNotifyRequest(body)
 	if err != nil {
@@ -270,7 +305,7 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 	}
 	defer mutex.Unlock()
 
-	token, oldToken, err := p.stageNotifyToken(scope)
+	token, oldTokenHash, err := p.stageNotifyToken(scope)
 	if err != nil {
 		return "", err
 	}
@@ -311,7 +346,7 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 		}
 		return "", err
 	}
-	if err = p.commitNotifyToken(scope, token, oldToken); err != nil {
+	if err = p.commitNotifyToken(scope, token, oldTokenHash); err != nil {
 		return "", err
 	}
 	return notifyVariableMessage(scope, project == "", protected), nil

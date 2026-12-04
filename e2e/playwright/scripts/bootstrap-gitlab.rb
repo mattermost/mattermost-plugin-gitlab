@@ -32,10 +32,9 @@ def ensure_local_webhooks
         settings.dns_rebinding_protection_enabled = false
     end
     settings.save!
-    # Sidekiq keeps this for about a minute. A worker that read the old row can
-    # write that false value back after the save, and the next hook is then
-    # rejected with "Requests to the local network are not allowed". Drop the
-    # cache again once setup finishes so the issue hook sees the saved value.
+    # This only clears the cache in this rails runner. Sidekiq keeps its own
+    # copy for about a minute, and the upgrade seed's issue hook runs in that
+    # window. bootstrap-gitlab.sh restarts Sidekiq after this save.
     if settings.class.respond_to?(:expire)
         settings.class.expire
     end

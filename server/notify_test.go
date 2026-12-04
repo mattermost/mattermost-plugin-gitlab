@@ -17,7 +17,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	gitlabLib "github.com/xanzy/go-gitlab"
+	"go.uber.org/mock/gomock"
 
+	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
+	mocks "github.com/mattermost/mattermost-plugin-gitlab/server/gitlab/mocks"
 	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
@@ -76,6 +80,7 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 
 	api := &plugintest.API{}
 	api.On("KVGet", SubscriptionsKey).Return(subs, nil)
+	stubNotifyCreator(t, api, "user")
 	api.On("KVGet", mock.Anything).Return(nil, nil)
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
 	stubBotCanPost(api, channelID)
@@ -85,9 +90,10 @@ func TestHandleWebhookCINotifyPostsAttachment(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true, EncryptionKey: testEncryptionKey}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
+	stubPublicNotifyProject(t, p, "group", "proj")
 
 	body := `{"project":"group/proj","text":"### Coverage 84.2%","attachments":[{"text":"total: 84.2%"}],"icon_emoji":":bar_chart:"}`
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
@@ -145,6 +151,7 @@ func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 
 	api := &plugintest.API{}
 	api.On("KVGet", SubscriptionsKey).Return(subs, nil)
+	stubNotifyCreator(t, api, "user")
 	api.On("KVGet", mock.Anything).Return(nil, nil)
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
 	stubBotCanPost(api, channelID)
@@ -154,9 +161,10 @@ func TestHandleNotifyRendersNamedMessage(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true, EncryptionKey: testEncryptionKey}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
+	stubPublicNotifyProject(t, p, "group", "proj")
 
 	body := `{"project":"group/proj","message":"Coverage Report","icon_emoji":":bar_chart:","values":{"coverage":"84.2%","package":"server","attachment_text":"total: 84.2%"}}`
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
@@ -248,13 +256,14 @@ func TestGroupNotifyTokenPostsToTheGroupSubscriptionOnly(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	scopeRecord, err := json.Marshal(notifyScopeRecord{Token: token, Scope: "group"})
+	scopeRecord, err := json.Marshal(notifyScopeRecord{TokenHash: hashNotifyKey(token), Scope: "group"})
 	require.NoError(t, err)
 
 	api := &plugintest.API{}
 	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group"`), nil)
 	api.On("KVGet", notifyScopePrefix+hashNotifyKey("group")).Return(scopeRecord, nil)
 	api.On("KVGet", SubscriptionsKey).Return(subs, nil)
+	stubNotifyCreator(t, api, "user")
 	api.On("KVGet", mock.Anything).Return(nil, nil)
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
 	stubBotCanPost(api, groupChannel)
@@ -264,9 +273,10 @@ func TestGroupNotifyTokenPostsToTheGroupSubscriptionOnly(t *testing.T) {
 	}).Return(&model.Post{}, nil)
 	api.On("LogAuditRec", mock.Anything).Return()
 
-	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true}, BotUserID: "bot-id"}
+	p := &Plugin{configuration: &configuration{WebhookSecret: "hook-secret", EnableNotify: true, EncryptionKey: testEncryptionKey}, BotUserID: "bot-id"}
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
+	stubPublicNotifyGroup(t, p, "group")
 
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/sensitive","text":"from a sibling"}`))
 	req.Header.Set("X-Gitlab-Token", token)
@@ -334,4 +344,176 @@ func TestHandleWebhookCINotifyRejectsBearerWithoutWebhookSecret(t *testing.T) {
 	p.handleWebhook(rec, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestLegacyNotifyTokenIsHashedOnUse(t *testing.T) {
+	const token = "legacytokenvalue"
+	rec, err := json.Marshal(notifyScopeRecord{Token: token, Scope: "group/proj"})
+	require.NoError(t, err)
+
+	var stored []byte
+	api := &plugintest.API{}
+	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group/proj"`), nil)
+	api.On("KVGet", notifyScopePrefix+hashNotifyKey("group/proj")).Return(rec, nil)
+	api.On("KVSetWithOptions", notifyScopePrefix+hashNotifyKey("group/proj"), mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		stored = append([]byte(nil), args.Get(1).([]byte)...)
+	}).Return(true, nil)
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	p := &Plugin{}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	scope, ok := p.notifyTokenScope(token, []byte(`{"project":"group/proj","text":"hi"}`))
+	require.True(t, ok)
+	assert.Equal(t, "group/proj", scope)
+
+	var got notifyScopeRecord
+	require.NoError(t, json.Unmarshal(stored, &got))
+	assert.Empty(t, got.Token)
+	assert.Equal(t, hashNotifyKey(token), got.TokenHash)
+}
+
+func TestNotifyDeliveryStopsWhenPrivateReposAreOff(t *testing.T) {
+	p, rec := newNotifyDeliveryPlugin(t, &gitlabLib.Project{
+		Visibility: gitlabLib.PrivateVisibility,
+		Permissions: &gitlabLib.Permissions{
+			ProjectAccess: &gitlabLib.ProjectAccess{AccessLevel: gitlabLib.DeveloperPermissions},
+		},
+	}, false)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"secret output"}`))
+	req.Header.Set("X-Gitlab-Token", "hook-secret")
+	p.handleWebhook(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Not authorized")
+}
+
+func TestNotifyDeliveryDropsCreatorWhoLostAccess(t *testing.T) {
+	p, rec := newNotifyDeliveryPlugin(t, &gitlabLib.Project{
+		Visibility: gitlabLib.PrivateVisibility,
+		Permissions: &gitlabLib.Permissions{
+			ProjectAccess: &gitlabLib.ProjectAccess{AccessLevel: gitlabLib.GuestPermissions},
+		},
+	}, true)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"secret output"}`))
+	req.Header.Set("X-Gitlab-Token", "hook-secret")
+	p.handleWebhook(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Not authorized")
+}
+
+func TestNotifyDeliveryPostsPrivateProjectWhenStillAllowed(t *testing.T) {
+	api := &plugintest.API{}
+	p, rec := newNotifyDeliveryPluginWithAPI(t, api, &gitlabLib.Project{
+		Visibility: gitlabLib.PrivateVisibility,
+		Permissions: &gitlabLib.Permissions{
+			ProjectAccess: &gitlabLib.ProjectAccess{AccessLevel: gitlabLib.DeveloperPermissions},
+		},
+	}, true)
+	var created *model.Post
+	api.On("CreatePost", mock.AnythingOfType("*model.Post")).Run(func(args mock.Arguments) {
+		created = args.Get(0).(*model.Post).Clone()
+	}).Return(&model.Post{}, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"still allowed"}`))
+	req.Header.Set("X-Gitlab-Token", "hook-secret")
+	p.handleWebhook(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, created)
+	assert.Equal(t, "still allowed", created.Message)
+}
+
+func TestNotifyDeliveryRefusesWhenVisibilityCannotBeConfirmed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mocked := mocks.NewMockGitlab(ctrl)
+	mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", "proj").Return(nil, assert.AnError)
+
+	api := &plugintest.API{}
+	p, rec := newNotifyDeliveryPluginWithAPI(t, api, nil, true)
+	p.gitlabClient = mocked
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"secret output"}`))
+	req.Header.Set("X-Gitlab-Token", "hook-secret")
+	p.handleWebhook(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func newNotifyDeliveryPlugin(t *testing.T, project *gitlabLib.Project, enablePrivate bool) (*Plugin, *httptest.ResponseRecorder) {
+	t.Helper()
+	return newNotifyDeliveryPluginWithAPI(t, &plugintest.API{}, project, enablePrivate)
+}
+
+func newNotifyDeliveryPluginWithAPI(t *testing.T, api *plugintest.API, project *gitlabLib.Project, enablePrivate bool) (*Plugin, *httptest.ResponseRecorder) {
+	t.Helper()
+	subs, err := json.Marshal(&Subscriptions{
+		Repositories: map[string][]*subscription.Subscription{
+			"group/proj": {{
+				ChannelID:  "channel-id",
+				CreatorID:  "user",
+				Features:   "notify",
+				Repository: "group/proj",
+			}},
+		},
+	})
+	require.NoError(t, err)
+	api.On("KVGet", SubscriptionsKey).Return(subs, nil)
+	stubNotifyCreator(t, api, "user")
+	api.On("KVGet", mock.Anything).Return(nil, nil)
+	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
+	stubBotCanPost(api, "channel-id")
+	api.On("LogAuditRec", mock.Anything).Return()
+
+	p := &Plugin{configuration: &configuration{
+		WebhookSecret:     "hook-secret",
+		EnableNotify:      true,
+		EnablePrivateRepo: enablePrivate,
+		EncryptionKey:     testEncryptionKey,
+	}, BotUserID: "bot-id"}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+	if project != nil {
+		ctrl := gomock.NewController(t)
+		mocked := mocks.NewMockGitlab(ctrl)
+		mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", "proj").Return(project, nil)
+		p.gitlabClient = mocked
+	}
+	return p, httptest.NewRecorder()
+}
+
+func stubNotifyCreator(t *testing.T, api *plugintest.API, userID string) {
+	t.Helper()
+	info := gitlab.UserInfo{UserID: userID, GitlabUserID: 7, GitlabUsername: "git-user"}
+	infoJSON, err := json.Marshal(info)
+	require.NoError(t, err)
+	encryptedToken, err := encrypt([]byte(testEncryptionKey), testGitlabToken)
+	require.NoError(t, err)
+	api.On("KVGet", userID+GitlabUserInfoKey).Return(infoJSON, nil)
+	api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encryptedToken), nil)
+}
+
+func stubPublicNotifyProject(t *testing.T, p *Plugin, namespace, project string) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	mocked := mocks.NewMockGitlab(ctrl)
+	mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), namespace, project).Return(&gitlabLib.Project{
+		Visibility: gitlabLib.PublicVisibility,
+	}, nil)
+	p.gitlabClient = mocked
+}
+
+func stubPublicNotifyGroup(t *testing.T, p *Plugin, group string) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	mocked := mocks.NewMockGitlab(ctrl)
+	mocked.EXPECT().GetGroup(gomock.Any(), gomock.Any(), gomock.Any(), group, "").Return(&gitlabLib.Group{
+		Visibility: gitlabLib.PublicVisibility,
+	}, nil)
+	p.gitlabClient = mocked
 }

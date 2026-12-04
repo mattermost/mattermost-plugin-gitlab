@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pkg/errors"
+	gitlabLib "github.com/xanzy/go-gitlab"
 	"golang.org/x/oauth2"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -236,6 +237,17 @@ func (p *Plugin) handleCINotify(w http.ResponseWriter, body []byte, tokenScope s
 		http.Error(w, "Too many requests", http.StatusTooManyRequests)
 		return
 	}
+	// Hook events carry visibility and re-check the subscriber. A notify body does
+	// not, so confirm it here or the CI output keeps posting after private repos
+	// are turned off or the subscriber loses GitLab access.
+	ctx, cancel := context.WithTimeout(context.Background(), webhookTimeout)
+	defer cancel()
+	subs, blocked := p.authorizeNotifyDelivery(ctx, subs)
+	if blocked || len(subs) == 0 {
+		p.auditNotifyPost(deliverTo, "", 0, errors.New("notify delivery is not allowed"))
+		http.Error(w, "Not authorized", http.StatusNotFound)
+		return
+	}
 
 	posted := 0
 	var lastErr error
@@ -305,6 +317,152 @@ func (p *Plugin) notifySubscriptions(project string) ([]*subscription.Subscripti
 		}
 	}
 	return matched, nil
+}
+
+// notifyPathIsGroup reports a group or user namespace. Project subscriptions are
+// namespace/project with no trailing slash. Group subscriptions keep the slash
+// fullPathFromNamespaceAndProject adds when the project is empty, and a path
+// with no slash cannot be a project.
+func notifyPathIsGroup(repository string) bool {
+	repository = strings.TrimSpace(repository)
+	if strings.HasSuffix(repository, "/") {
+		return true
+	}
+	return !strings.Contains(strings.Trim(repository, "/"), "/")
+}
+
+type notifyVisibility struct {
+	known   bool
+	private bool
+	public  bool
+	allowed bool
+}
+
+// authorizeNotifyDelivery applies the hook rules to CI posts. A private target
+// is refused entirely when Enable Private Repositories is off. Otherwise a
+// target that is not public is delivered only to subscriptions whose creator
+// still has access above Guest. Unknown visibility refuses the request.
+// The bool is true when nothing may be posted, including when every creator
+// was filtered out.
+func (p *Plugin) authorizeNotifyDelivery(ctx context.Context, subs []*subscription.Subscription) ([]*subscription.Subscription, bool) {
+	if len(subs) == 0 {
+		return nil, true
+	}
+	seen := make([]notifyVisibility, len(subs))
+	sawKnown := false
+	sawPrivate := false
+	sawPublic := false
+	for i, sub := range subs {
+		path := ""
+		if sub != nil {
+			path = sub.Repository
+		}
+		seen[i] = p.notifyCreatorVisibility(ctx, sub, path)
+		if !seen[i].known {
+			continue
+		}
+		sawKnown = true
+		sawPrivate = sawPrivate || seen[i].private
+		sawPublic = sawPublic || seen[i].public
+	}
+	if !sawKnown || (sawPrivate && !p.getConfiguration().EnablePrivateRepo) {
+		return nil, true
+	}
+	// Public matches hook delivery: the creator's role is not checked again.
+	// One private answer wins, so a mixed result stays on the access check.
+	if sawPublic && !sawPrivate {
+		return subs, false
+	}
+	kept := make([]*subscription.Subscription, 0, len(subs))
+	for i, sub := range subs {
+		if seen[i].known && seen[i].allowed {
+			kept = append(kept, sub)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, true
+	}
+	return kept, false
+}
+
+func (p *Plugin) notifyCreatorVisibility(ctx context.Context, sub *subscription.Subscription, repository string) notifyVisibility {
+	if sub == nil || sub.CreatorID == "" {
+		return notifyVisibility{}
+	}
+	repository = strings.TrimSpace(repository)
+	if repository == "" {
+		return notifyVisibility{}
+	}
+	if notifyPathIsGroup(repository) {
+		return p.notifyGroupVisibility(ctx, sub.CreatorID, strings.Trim(repository, "/"))
+	}
+	namespace, project := splitProjectPathParts(strings.Trim(repository, "/"))
+	if namespace == "" || project == "" {
+		return p.notifyGroupVisibility(ctx, sub.CreatorID, strings.Trim(repository, "/"))
+	}
+	result := p.fetchProjectAsUser(ctx, sub.CreatorID, namespace, project)
+	if result == nil {
+		return notifyVisibility{}
+	}
+	return notifyVisibility{
+		known:   true,
+		private: result.Visibility == gitlabLib.PrivateVisibility,
+		public:  result.Visibility == gitlabLib.PublicVisibility,
+		allowed: effectiveAccess(result.Permissions) > gitlabLib.GuestPermissions,
+	}
+}
+
+func (p *Plugin) notifyGroupVisibility(ctx context.Context, userID, group string) notifyVisibility {
+	group = strings.Trim(strings.TrimSpace(group), "/")
+	if userID == "" || group == "" {
+		return notifyVisibility{}
+	}
+	if err := p.isNamespaceAllowed(group); err != nil {
+		return notifyVisibility{}
+	}
+	info, apiErr := p.getGitlabUserInfoByMattermostID(userID)
+	if apiErr != nil {
+		return notifyVisibility{}
+	}
+	var found *gitlabLib.Group
+	var level gitlabLib.AccessLevelValue
+	public := false
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		got, getErr := p.getGitlabClient().GetGroup(ctx, info, token, group, "")
+		if getErr != nil {
+			return getErr
+		}
+		found = got
+		// A public group is visible without a role, same as a public project.
+		if got.Visibility == gitlabLib.PublicVisibility {
+			public = true
+			return nil
+		}
+		gotLevel, accessErr := p.getGitlabClient().GroupAccessLevel(ctx, info, token, group)
+		if accessErr != nil {
+			// Visibility is already known. Losing the membership check drops this
+			// creator instead of treating the whole group as unreadable.
+			if errors.Is(accessErr, gitlab.ErrNotFound) || errors.Is(accessErr, gitlab.ErrForbidden) {
+				level = gitlabLib.NoPermissions
+				return nil
+			}
+			return accessErr
+		}
+		level = gotLevel
+		return nil
+	})
+	if err != nil || found == nil {
+		if err != nil {
+			p.client.Log.Warn("Can't confirm group visibility for a notify post", "err", err.Error(), "group", group)
+		}
+		return notifyVisibility{}
+	}
+	return notifyVisibility{
+		known:   true,
+		private: found.Visibility == gitlabLib.PrivateVisibility,
+		public:  public,
+		allowed: public || level > gitlabLib.GuestPermissions,
+	}
 }
 
 func copyNotifyRequest(req *notifyRequest) *notifyRequest {
