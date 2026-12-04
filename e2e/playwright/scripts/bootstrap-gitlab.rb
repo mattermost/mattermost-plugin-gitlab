@@ -33,8 +33,9 @@ def ensure_local_webhooks
     end
     settings.save!
     # This only clears the cache in this rails runner. Sidekiq keeps its own
-    # copy for about a minute, and the upgrade seed's issue hook runs in that
-    # window. bootstrap-gitlab.sh restarts Sidekiq after this save.
+    # copy for about a minute. bootstrap-gitlab.sh waits that out. Restarting
+    # Sidekiq drops the job that grants access to a new private project, and
+    # the next subscribe then comes back "not found".
     if settings.class.respond_to?(:expire)
         settings.class.expire
     end
