@@ -115,8 +115,14 @@ export class GitlabApi {
     async waitForProjectAccess(projectId: number) {
         await this.poll(`access to project ${projectId}`, async () => {
             const response = await this.send('GET', `/projects/${projectId}`);
-            await response.text();
-            return response.ok;
+            const body = await response.text();
+            if (response.status === 404) {
+                return false;
+            }
+            if (!response.ok) {
+                throw new Error(`GET /projects/${projectId} failed (${response.status}): ${body}`);
+            }
+            return true;
         });
     }
 
