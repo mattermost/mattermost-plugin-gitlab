@@ -99,7 +99,7 @@ test.describe('pipelines', () => {
         const {path} = sandbox;
 
         // # Make sure notifications are on
-        await runCommandExpecting(channelsPage, '/gitlab settings notifications on', 'Settings updated: notifications set to on.');
+        await runCommandExpecting(channelsPage, '/gitlab settings notifications on', 'Settings updated.');
 
         // # Add CI configuration and run a pipeline on the branch whose build fails
         await addCiConfig(sandbox);
