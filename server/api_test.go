@@ -660,13 +660,9 @@ func TestCompleteConnectUserToGitlabUsernameMapping(t *testing.T) {
 					GitlabOAuthClientSecret: "client_secret",
 					EncryptionKey:           "aaaaaaaaaaaaaaaa",
 				},
-				BotUserID: "bot-id",
+				BotUserID:    "bot-id",
+				GitlabClient: mockedClient,
 			}
-			p.setEffective(&effectiveConfig{
-				GitlabURL:    tokenServer.URL,
-				ClientID:     "client_id",
-				ClientSecret: "client_secret",
-			}, mockedClient)
 			p.initializeAPI()
 
 			api := &plugintest.API{}

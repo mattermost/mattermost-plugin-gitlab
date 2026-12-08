@@ -846,7 +846,7 @@ func setupMentionWebhookPlugin(t *testing.T, gitlabUsernames []string, getProjec
 			EncryptionKey:     testEncryptionKey,
 		},
 		BotUserID:    "bot-id",
-		gitlabClient: mockedClient,
+		GitlabClient: mockedClient,
 	}
 	p.WebhookHandler = webhook.NewWebhook(&gitlabRetreiver{p: p})
 
