@@ -585,3 +585,68 @@ func TestRefreshTokenReturnsErrorWhenOAuthConfigFails(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unable to get OAuth config for token refresh")
 }
+
+// setupRevokedTokenTest stores user info and testGitlabToken as the user's
+// current token, and returns that token alongside the plugin.
+func setupRevokedTokenTest(t *testing.T) (*Plugin, *plugintest.API, *gitlab.UserInfo, *oauth2.Token) {
+	t.Helper()
+	const userID = "test-user"
+	info := &gitlab.UserInfo{
+		UserID:         userID,
+		GitlabUsername: "gitlab-user",
+		GitlabUserID:   42,
+	}
+	infoJSON, err := json.Marshal(info)
+	require.NoError(t, err)
+
+	var storedToken oauth2.Token
+	require.NoError(t, json.Unmarshal([]byte(testGitlabToken), &storedToken))
+	encryptedToken, err := encrypt([]byte(testEncryptionKey), testGitlabToken)
+	require.NoError(t, err)
+
+	p := &Plugin{configuration: &configuration{EncryptionKey: testEncryptionKey}, BotUserID: "bot-id"}
+
+	api := &plugintest.API{}
+	api.On("KVGet", userID+GitlabUserInfoKey).Return(infoJSON, nil).Maybe()
+	api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encryptedToken), nil).Maybe()
+	// pluginapi KV.Delete is implemented via KVSetWithOptions with a nil value.
+	api.On("KVSetWithOptions", mock.AnythingOfType("string"), []byte(nil), mock.Anything).Return(true, nil).Maybe()
+	api.On("KVSetWithOptions", "mutex_"+userID+ConnectMutexKey, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	api.On("KVCompareAndDelete", "gitlab-user"+GitlabUsernameKey, []byte(userID)).Return(true, nil).Maybe()
+	api.On("GetUser", userID).Return(nil, &model.AppError{Message: "not found"}).Maybe()
+	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
+	api.On("GetDirectChannel", userID, "bot-id").Return(&model.Channel{Id: "dm-channel"}, nil).Maybe()
+	api.On("CreatePost", mock.Anything).Return(&model.Post{}, nil).Maybe()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	return p, api, info, &storedToken
+}
+
+func TestHandleRevokedTokenDisconnectsAndNotifies(t *testing.T) {
+	p, api, info, storedToken := setupRevokedTokenTest(t)
+
+	p.handleRevokedToken(info, storedToken)
+
+	// The revoked token is still the stored one, so stored user info and token are removed.
+	api.AssertCalled(t, "KVSetWithOptions", info.UserID+GitlabUserInfoKey, []byte(nil), mock.Anything)
+	api.AssertCalled(t, "KVSetWithOptions", info.UserID+GitlabUserTokenKey, []byte(nil), mock.Anything)
+
+	// The user is told their account was disconnected.
+	api.AssertCalled(t, "GetDirectChannel", info.UserID, "bot-id")
+	api.AssertNumberOfCalls(t, "CreatePost", 1)
+}
+
+func TestHandleRevokedTokenKeepsReplacedConnection(t *testing.T) {
+	p, api, info, _ := setupRevokedTokenTest(t)
+	revokedToken := &oauth2.Token{AccessToken: "token-replaced-by-a-reconnect"}
+
+	p.handleRevokedToken(info, revokedToken)
+
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserInfoKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserTokenKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "KVCompareAndDelete", mock.Anything, mock.Anything)
+	api.AssertNotCalled(t, "GetDirectChannel", mock.Anything, mock.Anything)
+	api.AssertNotCalled(t, "CreatePost", mock.Anything)
+}
