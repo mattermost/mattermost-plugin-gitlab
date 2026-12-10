@@ -50,7 +50,7 @@ test.describe('notify posts', () => {
             await dismissMessageDialog(page);
 
             // # Publish the CI variables. This does not create a GitLab hook.
-            await runCommandExpecting(channelsPage, `/gitlab notify add ${sandbox.path}`, 'This did not create a GitLab hook.');
+            await runCommandExpecting(channelsPage, `/gitlab notify add ${sandbox.path}`, `Notify CI variables set for ${sandbox.path}`);
 
             // # Read the token GitLab stored and POST the same body a job would send
             const variable = await sandbox.root.getProjectVariable(sandbox.project.id, 'MATTERMOST_NOTIFY_TOKEN');

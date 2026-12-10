@@ -75,9 +75,11 @@ func TestNotifyAddRejectedWhenDisabled(t *testing.T) {
 func TestNotifyAddPublishesVariables(t *testing.T) {
 	t.Run("protected", func(t *testing.T) {
 		message, got := runNotifyAdd(t, []string{"add", "group"})
-		require.Contains(t, message, "This did not create a GitLab hook.")
+		require.Contains(t, message, "Notify CI variables set for `group`")
+		require.Contains(t, message, "No GitLab webhook was created.")
 		require.Contains(t, message, "protected branches and tags")
-		require.Contains(t, message, "channels subscribed to this group")
+		require.Contains(t, message, "Channels subscribed to this group")
+		require.Contains(t, message, "/gitlab subscriptions add group notify")
 		require.Len(t, got, 2)
 		assert.True(t, got[0].Protected)
 		assert.True(t, got[1].Protected)

@@ -60,8 +60,7 @@ const MessageTemplateModal = () => {
     const [template, setTemplate] = useState('');
     const [messages, setMessages] = useState<MessageRow[]>([]);
     const [open, setOpen] = useState<boolean[]>([]);
-    const [changeDefault, setChangeDefault] = useState(false);
-    const [helpOpen, setHelpOpen] = useState(true);
+    const [helpOpen, setHelpOpen] = useState(false);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -69,9 +68,8 @@ const MessageTemplateModal = () => {
         const next = multi ? withDefaultFirst(parseJobMessages(modal.messages), modal.defaultTemplate) : [];
         setTemplate(modal.template ?? '');
         setMessages(next);
-        setOpen(next.map((_, index) => index === 0));
-        setChangeDefault(Boolean(next[0] && next[0].template !== modal.defaultTemplate));
-        setHelpOpen(true);
+        setOpen(next.map((_, index) => index > 0));
+        setHelpOpen(false);
         setError('');
         setSaving(false);
     }, [modal.template, modal.messages, modal.defaultTemplate, modal.path, modal.feature, modal.visible, multi]);
@@ -88,7 +86,7 @@ const MessageTemplateModal = () => {
         setSaving(true);
         setError('');
         const payloadMessages = multi ? withDefaultFirst(messages, modal.defaultTemplate) : [];
-        if (multi && !changeDefault && payloadMessages[0]) {
+        if (multi && payloadMessages[0]) {
             payloadMessages[0] = {...payloadMessages[0], title: defaultTitle, template: modal.defaultTemplate};
         }
         const result = await saveMessageTemplate({
@@ -133,7 +131,7 @@ const MessageTemplateModal = () => {
                     {multi ? `${modal.feature} messages for ${modal.path}` : `${modal.feature} message for ${modal.path}`}
                 </Modal.Title>
             </Modal.Header>
-            <Modal.Body>
+            <Modal.Body style={{maxHeight: '65vh', overflowY: 'auto'}}>
                 {multi && modal.help ? (
                     <div className='margin-bottom'>
                         <button
@@ -142,7 +140,7 @@ const MessageTemplateModal = () => {
                             style={{textAlign: 'left'}}
                             onClick={() => setHelpOpen((current) => !current)}
                         >
-                            {`${helpOpen ? '▾' : '▸'} How notify posts work`}
+                            {`${helpOpen ? '▾' : '▸'} Example & how notify posts work`}
                         </button>
                         {helpOpen && (
                             <div
@@ -154,42 +152,30 @@ const MessageTemplateModal = () => {
                         )}
                     </div>
                 ) : null}
-                {multi ? messages.map((message, index) => {
-                    const isDefault = index === 0;
-                    return (
-                        <div
-                            key={message.rowKey}
-                            className='margin-bottom'
-                        >
-                            <button
-                                type='button'
-                                className='btn btn-tertiary btn-block'
-                                style={{textAlign: 'left'}}
-                                onClick={() => toggle(index)}
-                            >
-                                {`${open[index] ? '▾' : '▸'} ${isDefault ? defaultTitle : (message.title || 'Untitled')}`}
-                            </button>
-                            {open[index] && (
-                                <div className='margin-top'>
-                                    {isDefault ? (
-                                        <div className='checkbox'>
-                                            <label>
-                                                <input
-                                                    type='checkbox'
-                                                    checked={changeDefault}
-                                                    onChange={(event) => {
-                                                        const accepted = event.target.checked;
-                                                        setChangeDefault(accepted);
-                                                        if (!accepted) {
-                                                            updateMessage(0, {title: defaultTitle, template: modal.defaultTemplate});
-                                                        }
-                                                    }}
-                                                />
-                                                {` Change the default ${modal.feature} message`}
-                                            </label>
-                                        </div>
-                                    ) : (
-                                        <>
+                {multi ? (
+                    <>
+                        {messages.length <= 1 && (
+                            <p className='help-text'>
+                                {'No custom messages yet. Click + Add message to create a named template for CI jobs.'}
+                            </p>
+                        )}
+                        {messages.slice(1).map((message, offset) => {
+                            const index = offset + 1;
+                            return (
+                                <div
+                                    key={message.rowKey}
+                                    className='margin-bottom'
+                                >
+                                    <button
+                                        type='button'
+                                        className='btn btn-tertiary btn-block'
+                                        style={{textAlign: 'left'}}
+                                        onClick={() => toggle(index)}
+                                    >
+                                        {`${open[index] ? '▾' : '▸'} ${message.title || 'Untitled'}`}
+                                    </button>
+                                    {open[index] && (
+                                        <div className='margin-top'>
                                             <label htmlFor={`gitlab-message-title-${index}`}>
                                                 {'Title'}
                                             </label>
@@ -198,42 +184,51 @@ const MessageTemplateModal = () => {
                                                 className='form-control'
                                                 type='text'
                                                 value={message.title}
-                                                placeholder='What this message is for'
+                                                placeholder='e.g. Coverage Report'
                                                 onChange={(event) => updateMessage(index, {title: event.target.value})}
                                             />
-                                        </>
-                                    )}
-                                    <label
-                                        className='margin-top'
-                                        htmlFor={`gitlab-message-template-${index}`}
-                                    >
-                                        {'Message'}
-                                    </label>
-                                    <textarea
-                                        id={`gitlab-message-template-${index}`}
-                                        className='form-control'
-                                        rows={isDefault ? 6 : 8}
-                                        value={isDefault && !changeDefault ? modal.defaultTemplate : message.template}
-                                        disabled={isDefault && !changeDefault}
-                                        onChange={(event) => updateMessage(index, {template: event.target.value})}
-                                    />
-                                    {!isDefault && (
-                                        <button
-                                            type='button'
-                                            className='btn btn-sm btn-tertiary margin-top'
-                                            onClick={() => {
-                                                setMessages((current) => current.filter((_, messageIndex) => messageIndex !== index));
-                                                setOpen((current) => current.filter((_, messageIndex) => messageIndex !== index));
-                                            }}
-                                        >
-                                            {'Remove'}
-                                        </button>
+                                            <label
+                                                className='margin-top'
+                                                htmlFor={`gitlab-message-template-${index}`}
+                                            >
+                                                {'Message'}
+                                            </label>
+                                            <textarea
+                                                id={`gitlab-message-template-${index}`}
+                                                className='form-control'
+                                                rows={6}
+                                                value={message.template}
+                                                onChange={(event) => updateMessage(index, {template: event.target.value})}
+                                            />
+                                            <button
+                                                type='button'
+                                                className='btn btn-sm btn-tertiary margin-top'
+                                                onClick={() => {
+                                                    setMessages((current) => current.filter((_, messageIndex) => messageIndex !== index));
+                                                    setOpen((current) => current.filter((_, messageIndex) => messageIndex !== index));
+                                                }}
+                                            >
+                                                {'Remove'}
+                                            </button>
+                                        </div>
                                     )}
                                 </div>
-                            )}
+                            );
+                        })}
+                        <div className='margin-bottom'>
+                            <button
+                                type='button'
+                                className='btn btn-tertiary'
+                                onClick={() => {
+                                    setMessages((current) => current.concat([{rowKey: newRowKey(), title: '', template: modal.defaultTemplate}]));
+                                    setOpen((current) => current.concat([true]));
+                                }}
+                            >
+                                {'+ Add message'}
+                            </button>
                         </div>
-                    );
-                }) : (
+                    </>
+                ) : (
                     <>
                         <label htmlFor='gitlab-message-template'>
                             {'Message'}
@@ -246,18 +241,6 @@ const MessageTemplateModal = () => {
                             onChange={(event) => setTemplate(event.target.value)}
                         />
                     </>
-                )}
-                {multi && (
-                    <button
-                        type='button'
-                        className='btn btn-tertiary'
-                        onClick={() => {
-                            setMessages((current) => current.concat([{rowKey: newRowKey(), title: '', template: modal.defaultTemplate}]));
-                            setOpen((current) => current.concat([true]));
-                        }}
-                    >
-                        {'Add message'}
-                    </button>
                 )}
                 {!multi && modal.help ? (
                     <p

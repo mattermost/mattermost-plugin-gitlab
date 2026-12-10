@@ -357,14 +357,13 @@ func notifyVariableMessage(scope string, groupScope, protected bool) string {
 	if !protected {
 		visibility = "every branch"
 	}
-	where := "This project only. The token posts to channels subscribed to this project."
+	where := "Channels subscribed to `" + scope + "` with `notify`"
 	if groupScope {
-		where = "Projects and subgroups inherit these unless inheritance is turned off. Posts go to channels subscribed to this group, not to a channel subscribed only to a child project."
+		where = "Channels subscribed to this group (`" + scope + "`) with `notify`, not child-only subscriptions. Child projects and subgroups inherit the variables unless inheritance is turned off."
 	}
-	return "Notify CI variables " + mattermostURLVariable + " and " + notifyTokenVariable + " are set on " + scope +
-		" for " + visibility + ". " + where +
-		" " + notifyTokenVariable + " is a notify token for this path, not the Webhook Secret." +
-		" The channel still needs a subscription that includes notify." +
-		" Running notify add again replaces the token." +
-		" Skip the job when " + notifyTokenVariable + " is empty."
+	return "Notify CI variables set for `" + scope + "` (" + visibility + ").\n\n" +
+		"- **Variables written:** `" + mattermostURLVariable + "`, `" + notifyTokenVariable + "`\n" +
+		"- **Delivery scope:** " + where + "\n" +
+		"- **Next step:** Run `/gitlab subscriptions add " + scope + " notify` in each channel that should receive posts\n" +
+		"- **Notes:** No GitLab webhook was created. Running `/gitlab notify add` again rotates the token. Run `/gitlab notify help` for CI examples."
 }

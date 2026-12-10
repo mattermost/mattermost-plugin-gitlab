@@ -96,7 +96,7 @@ func (c *notifyCommand) add(ctx context.Context, args []string, info *gitlab.Use
 		return "Notify CI variables were not set: " + publishErr.Error()
 	}
 	auditRec.Success()
-	return "This did not create a GitLab hook.\n" + note
+	return note
 }
 
 func (c *notifyCommand) resolve(ctx context.Context, info *gitlab.UserInfo, namespace string, enablePrivateRepo bool) (group, project string, err error) {

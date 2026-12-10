@@ -198,85 +198,21 @@ func TemplateHelp(feature string) string {
 	}
 }
 
-// notifyPopupHelp is the guide shown at the top of the notify editor.
+// notifyPopupHelp is the short guide and example shown in the collapsed help panel of the notify editor.
 func notifyPopupHelp() string {
 	return strings.TrimSpace(`
-The job POSTs JSON to the plugin webhook URL. A Maintainer publishes MATTERMOST_URL and MATTERMOST_NOTIFY_TOKEN with /gitlab notify add owner/repo. Saving this form requires Reporter or higher on that project or group. A public project does not waive the role. X-Gitlab-Token is that notify token. It is not the plugin Webhook Secret. The Webhook Secret is only for GitLab hook delivery. A notify token is rejected when X-Gitlab-Event is set, so leave that header unset. A bearer token is ignored.
+CI jobs POST JSON to MATTERMOST_URL with X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN.
+Set "message" in the JSON to match a Title below (exact match), or omit it to post raw "text".
 
-message must match a title on this form exactly, including capitals. Default is posted only when message is Default.
+Placeholders use {{lowercase_name}} (letters, digits, underscores). values.attachment_text renders as an attachment. @channel, @here, and @all are blocked.
 
-Fields the job can send:
-• project (required): GitLab path, the same string as CI_PROJECT_PATH
-• message: the title of one row below
-• text: body used by Default ({{text}}), and by a raw post when message is omitted
-• values: one entry per {{key}} in the message. attachment_text becomes the attachment under the heading
-• icon_emoji: :name: on the request, not a {{key}}
-• attachments: posted as sent when message is omitted
+Example:
+  Title: Coverage Report
+  Message:
+  ### Coverage {{coverage}}
+  **Package**: {{package}}
 
-Placeholders are {{lowercase_name}}. Letters, digits, and underscores. Any name is allowed. A key the job does not send is blank. Titles and bodies cannot contain @channel, @here, or @all.
-
-Paste one of these into a new row.
-
-Title: Coverage Report
-Message:
-### Coverage {{coverage}}
-**Package**: {{package}}
-
-The per-file lines are a file, not placeholders. With coverage 84.2% and package server, the job POSTs:
-
-{
-  "project": "owner/repo",
-  "message": "Coverage Report",
-  "icon_emoji": ":bar_chart:",
-  "values": {
-    "coverage": "84.2%",
-    "package": "server",
-    "attachment_text": "server/notify.go:87.4%\nserver/command.go:81.0%\ntotal: 84.2%\n"
-  }
-}
-
-The channel shows:
-
-### Coverage 84.2%
-**Package**: server
-server/notify.go:87.4%
-server/command.go:81.0%
-total: 84.2%
-
-Pipeline. cover runs the tests and writes coverage.txt. notify-coverage reads that artifact and POSTs it. CI variables: MATTERMOST_URL, MATTERMOST_NOTIFY_TOKEN. No -k in the job.
-
-cover:
-  image: golang:1.22
-  script:
-    - go test ./... -coverprofile=coverage.out
-    - go tool cover -func=coverage.out > coverage.txt
-  artifacts:
-    when: always
-    paths: [coverage.txt]
-notify-coverage:
-  needs:
-    - job: cover
-      artifacts: true
-  image: alpine:3.20
-  before_script:
-    - apk add --no-cache curl jq
-  script:
-    - |
-      COVERAGE="$(awk '/^total:/ {print $NF}' coverage.txt)"
-      MM_POST_DATA="$(jq -n --rawfile attachment_text coverage.txt --arg project "$CI_PROJECT_PATH" --arg coverage "$COVERAGE" --arg package server '{project:$project,message:"Coverage Report",icon_emoji:":bar_chart:",values:{coverage:$coverage,package:$package,attachment_text:$attachment_text}}')"
-      curl --fail --silent --show-error -X POST -H "X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN" -H "Content-Type: application/json" -d "$MM_POST_DATA" "$MATTERMOST_URL"
-
-Title: Test Report
-Message:
-### Tests {{passed}} passed, {{failed}} failed
-**Ref**: {{ref}}
-**Job**: {{job_name}}
-
-unit-test writes test-summary.txt and publishes it (artifacts.when: always). notify-tests needs that job, installs curl and jq, and POSTs message "Test Report" with values passed, failed, ref, job_name, and attachment_text.
-
-Leave Default as {{text}} unless you check the box.
-
-This editor opens whenever the feature list contains notify. That includes jobs,notify,merges and *. The name for merge requests is merges, not merge_request.
+Run /gitlab notify help or /gitlab notify examples for full curl and .gitlab-ci.yml snippets.
 `)
 }
 
