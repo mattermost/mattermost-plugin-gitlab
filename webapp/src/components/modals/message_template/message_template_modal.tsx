@@ -1,280 +1,332 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {useDispatch, useSelector} from 'react-redux';
-import {Modal} from 'react-bootstrap';
+
+import {Button} from '@mattermost/compass-ui/components/button';
+import {Icon} from '@mattermost/compass-ui/components/icon';
+import {Modal, ModalOverlay} from '@mattermost/compass-ui/components/modal';
+import {SectionNotice} from '@mattermost/compass-ui/components/section-notice';
+import {TextArea} from '@mattermost/compass-ui/components/text-area';
+import {PlusIcon} from '@mattermost/compass-icons/components';
 
 import {getMessageTemplateModal} from 'src/selectors';
 import {closeMessageTemplateModal, saveMessageTemplate} from 'src/actions';
 import {JobMessageDraft} from 'src/types';
 
-const defaultTitle = 'Default';
+import MessageCard from './message_card';
+import {MAX_MESSAGES, MessageRow, RowErrors, TEMPLATE_MAX_LENGTH, buildPayload, customRows, newRow, validateRows} from './message_rows';
+import {Markdown, NotifyHelp} from './template_help';
 
-type MessageRow = JobMessageDraft & {rowKey: string}
+import './message_template_modal.css';
 
-let nextRowKey = 0;
-function newRowKey(): string {
-    nextRowKey += 1;
-    return `job-message-${nextRowKey}`;
-}
+const FORM_ID = 'gitlab-message-template-form';
 
-function parseJobMessages(raw: string): MessageRow[] {
-    if (!raw) {
-        return [];
-    }
-    try {
-        const parsed = JSON.parse(raw) as JobMessageDraft[];
-        if (Array.isArray(parsed)) {
-            return parsed.map((message) => ({
-                rowKey: newRowKey(),
-                title: message.title ?? '',
-                template: message.template ?? '',
-            }));
-        }
-    } catch {
-        return [];
-    }
-    return [];
-}
+// Sits at the level of the web app's own modals so menus and tooltips still layer above it.
+const MODAL_Z_INDEX = 1050;
 
-function withDefaultFirst(messages: MessageRow[], standard: string): MessageRow[] {
-    let chosen: MessageRow = {rowKey: newRowKey(), title: defaultTitle, template: standard};
-    let found = false;
-    const rest: MessageRow[] = [];
-    messages.forEach((message) => {
-        if (message.title.trim() === defaultTitle && !found) {
-            chosen = {...message, title: defaultTitle};
-            found = true;
-            return;
-        }
-        rest.push(message);
-    });
-    return [chosen, ...rest];
-}
+const featureLabels: Record<string, string> = {
+    notify: 'Notify messages',
+    pipeline: 'Pipeline message',
+    deployments: 'Deployment message',
+    releases: 'Release message',
+};
 
 const MessageTemplateModal = () => {
     const dispatch = useDispatch();
     const modal = useSelector(getMessageTemplateModal);
     const multi = modal.feature === 'notify';
+
     const [template, setTemplate] = useState('');
-    const [messages, setMessages] = useState<MessageRow[]>([]);
-    const [open, setOpen] = useState<boolean[]>([]);
-    const [helpOpen, setHelpOpen] = useState(false);
-    const [error, setError] = useState('');
+    const [rows, setRows] = useState<MessageRow[]>([]);
+    const [openKeys, setOpenKeys] = useState<Set<string>>(new Set());
+    const [errors, setErrors] = useState<Record<string, RowErrors>>({});
+    const [submitted, setSubmitted] = useState(false);
+    const [serverError, setServerError] = useState('');
     const [saving, setSaving] = useState(false);
+    const [confirmingReset, setConfirmingReset] = useState(false);
+    const [focusKey, setFocusKey] = useState('');
+
+    const titleRefs = useRef(new Map<string, HTMLInputElement>());
+    const templateRef = useRef<HTMLTextAreaElement>(null);
+    const errorRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        const next = multi ? withDefaultFirst(parseJobMessages(modal.messages), modal.defaultTemplate) : [];
-        setTemplate(modal.template ?? '');
-        setMessages(next);
-        setOpen(next.map((_, index) => index > 0));
-        setHelpOpen(false);
-        setError('');
-        setSaving(false);
-    }, [modal.template, modal.messages, modal.defaultTemplate, modal.path, modal.feature, modal.visible, multi]);
+        if (!modal.visible) {
+            return;
+        }
 
-    if (!modal.visible) {
-        return null;
-    }
+        // Always show one editable message: the first saved one, or an empty one to fill in.
+        const existing = multi ? customRows(modal.messages) : [];
+        const next = existing.length > 0 || !multi ? existing : [newRow()];
+        setTemplate(modal.template ?? '');
+        setRows(next);
+        setOpenKeys(new Set(next.length > 0 ? [next[0].rowKey] : []));
+        setErrors({});
+        setSubmitted(false);
+        setServerError('');
+        setSaving(false);
+        setConfirmingReset(false);
+        setFocusKey(next.length > 0 ? next[0].rowKey : '');
+    }, [modal.template, modal.messages, modal.path, modal.feature, modal.visible, multi]);
+
+    // Focus the title of a message that was just shown or added.
+    useEffect(() => {
+        if (!focusKey) {
+            return;
+        }
+        const input = titleRefs.current.get(focusKey);
+        if (input) {
+            input.focus();
+            setFocusKey('');
+        }
+    }, [focusKey, rows, openKeys]);
+
+    useEffect(() => {
+        if (serverError) {
+            errorRef.current?.scrollIntoView?.({block: 'nearest'});
+        }
+    }, [serverError]);
 
     const close = () => {
         dispatch(closeMessageTemplateModal());
     };
 
-    const submit = async (clear: boolean) => {
-        setSaving(true);
-        setError('');
-        const payloadMessages = multi ? withDefaultFirst(messages, modal.defaultTemplate) : [];
-        if (multi && payloadMessages[0]) {
-            payloadMessages[0] = {...payloadMessages[0], title: defaultTitle, template: modal.defaultTemplate};
+    const applyRows = (next: MessageRow[]) => {
+        setRows(next);
+        if (submitted) {
+            setErrors(validateRows(next));
         }
+    };
+
+    const updateRow = (rowKey: string, patch: Partial<JobMessageDraft>) => {
+        applyRows(rows.map((row) => (row.rowKey === rowKey ? {...row, ...patch} : row)));
+    };
+
+    const removeRow = (rowKey: string) => {
+        applyRows(rows.filter((row) => row.rowKey !== rowKey));
+        setOpenKeys((current) => {
+            const next = new Set(current);
+            next.delete(rowKey);
+            return next;
+        });
+    };
+
+    const addRow = () => {
+        const row = newRow();
+        applyRows(rows.concat(row));
+
+        // Collapse the others so the new message is the one in view.
+        setOpenKeys(new Set([row.rowKey]));
+        setFocusKey(row.rowKey);
+    };
+
+    const toggleRow = (rowKey: string) => {
+        setOpenKeys((current) => {
+            const next = new Set(current);
+            if (next.has(rowKey)) {
+                next.delete(rowKey);
+            } else {
+                next.add(rowKey);
+            }
+            return next;
+        });
+    };
+
+    const save = async (clear: boolean) => {
+        setServerError('');
+        let messages: JobMessageDraft[] = [];
+        if (multi && !clear) {
+            const found = validateRows(rows);
+            setSubmitted(true);
+            setErrors(found);
+            const invalid = rows.filter((row) => found[row.rowKey]);
+            if (invalid.length > 0) {
+                setOpenKeys((current) => new Set([...current, ...invalid.map((row) => row.rowKey)]));
+                setFocusKey(invalid[0].rowKey);
+                return;
+            }
+            messages = buildPayload(rows, modal.defaultTemplate);
+        }
+
+        setSaving(true);
         const result = await saveMessageTemplate({
             channel_id: modal.channelId,
             path: modal.path,
             feature: modal.feature,
             template: clear || multi ? '' : template,
-            messages: multi && !clear ? payloadMessages : [],
+            messages,
             clear,
         })();
         setSaving(false);
+        setConfirmingReset(false);
         if ('error' in result) {
-            setError(result.error?.message || 'Could not save the template.');
+            setServerError(result.error?.message || 'Could not save. Try again.');
             return;
         }
         close();
     };
 
-    const updateMessage = (index: number, patch: Partial<JobMessageDraft>) => {
-        setMessages((current) => current.map((message, messageIndex) => {
-            if (messageIndex !== index) {
-                return message;
-            }
-            return {...message, ...patch};
-        }));
+    const handleSubmit = (event: React.FormEvent) => {
+        event.preventDefault();
+        save(false);
     };
 
-    const toggle = (index: number) => {
-        setOpen((current) => current.map((isOpen, messageIndex) => (messageIndex === index ? !isOpen : isOpen)));
-    };
+    const resetLabel = multi ? 'Remove all messages' : 'Reset to default';
+    const footerLeading = confirmingReset ? (
+        <div
+            className='gitlab-message-template__confirm'
+            role='group'
+            aria-label={resetLabel}
+        >
+            <span>{multi ? 'Remove every message for this channel?' : 'Go back to the standard card?'}</span>
+            <Button
+                type='button'
+                emphasis='tertiary'
+                size='small'
+                destructive={true}
+                loading={saving}
+                onClick={() => save(true)}
+            >
+                {multi ? 'Remove all' : 'Reset'}
+            </Button>
+            <Button
+                type='button'
+                emphasis='quaternary'
+                size='small'
+                disabled={saving}
+                onClick={() => setConfirmingReset(false)}
+            >
+                {'Keep'}
+            </Button>
+        </div>
+    ) : (
+        <Button
+            type='button'
+            emphasis='link'
+            destructive={true}
+            disabled={saving}
+            onClick={() => setConfirmingReset(true)}
+        >
+            {resetLabel}
+        </Button>
+    );
+
+    const footer = (
+        <>
+            <Button
+                type='button'
+                emphasis='tertiary'
+                disabled={saving}
+                onClick={close}
+            >
+                {'Cancel'}
+            </Button>
+            <Button
+                type='submit'
+                form={FORM_ID}
+                loading={saving && !confirmingReset}
+                disabled={saving}
+            >
+                {'Save'}
+            </Button>
+        </>
+    );
+
+    const atLimit = rows.length >= MAX_MESSAGES;
 
     return (
-        <Modal
-            dialogClassName='modal--scroll'
-            show={true}
-            onHide={close}
-            size='lg'
-            backdrop='static'
+        <ModalOverlay
+            open={modal.visible}
+            zIndex={MODAL_Z_INDEX}
         >
-            <Modal.Header closeButton={true}>
-                <Modal.Title>
-                    {multi ? `${modal.feature} messages for ${modal.path}` : `${modal.feature} message for ${modal.path}`}
-                </Modal.Title>
-            </Modal.Header>
-            <Modal.Body style={{maxHeight: '65vh', overflowY: 'auto'}}>
-                {multi && modal.help ? (
-                    <div className='margin-bottom'>
-                        <button
-                            type='button'
-                            className='btn btn-tertiary btn-block'
-                            style={{textAlign: 'left'}}
-                            onClick={() => setHelpOpen((current) => !current)}
-                        >
-                            {`${helpOpen ? '▾' : '▸'} Example & how notify posts work`}
-                        </button>
-                        {helpOpen && (
-                            <div
-                                className='help-text margin-top'
-                                style={{whiteSpace: 'pre-wrap'}}
-                            >
-                                {modal.help}
-                            </div>
-                        )}
-                    </div>
-                ) : null}
-                {multi ? (
-                    <>
-                        {messages.length <= 1 && (
-                            <p className='help-text'>
-                                {'No custom messages yet. Click + Add message to create a named template for CI jobs.'}
-                            </p>
-                        )}
-                        {messages.slice(1).map((message, offset) => {
-                            const index = offset + 1;
-                            return (
-                                <div
-                                    key={message.rowKey}
-                                    className='margin-bottom'
-                                >
-                                    <button
-                                        type='button'
-                                        className='btn btn-tertiary btn-block'
-                                        style={{textAlign: 'left'}}
-                                        onClick={() => toggle(index)}
-                                    >
-                                        {`${open[index] ? '▾' : '▸'} ${message.title || 'Untitled'}`}
-                                    </button>
-                                    {open[index] && (
-                                        <div className='margin-top'>
-                                            <label htmlFor={`gitlab-message-title-${index}`}>
-                                                {'Title'}
-                                            </label>
-                                            <input
-                                                id={`gitlab-message-title-${index}`}
-                                                className='form-control'
-                                                type='text'
-                                                value={message.title}
-                                                placeholder='e.g. Coverage Report'
-                                                onChange={(event) => updateMessage(index, {title: event.target.value})}
-                                            />
-                                            <label
-                                                className='margin-top'
-                                                htmlFor={`gitlab-message-template-${index}`}
-                                            >
-                                                {'Message'}
-                                            </label>
-                                            <textarea
-                                                id={`gitlab-message-template-${index}`}
-                                                className='form-control'
-                                                rows={6}
-                                                value={message.template}
-                                                onChange={(event) => updateMessage(index, {template: event.target.value})}
-                                            />
-                                            <button
-                                                type='button'
-                                                className='btn btn-sm btn-tertiary margin-top'
-                                                onClick={() => {
-                                                    setMessages((current) => current.filter((_, messageIndex) => messageIndex !== index));
-                                                    setOpen((current) => current.filter((_, messageIndex) => messageIndex !== index));
-                                                }}
-                                            >
-                                                {'Remove'}
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })}
-                        <div className='margin-bottom'>
-                            <button
-                                type='button'
-                                className='btn btn-tertiary'
-                                onClick={() => {
-                                    setMessages((current) => current.concat([{rowKey: newRowKey(), title: '', template: modal.defaultTemplate}]));
-                                    setOpen((current) => current.concat([true]));
-                                }}
-                            >
-                                {'+ Add message'}
-                            </button>
+            <Modal
+                open={modal.visible}
+                onClose={close}
+                title={featureLabels[modal.feature] ?? `${modal.feature} message`}
+                subtitle={modal.path}
+                size={multi ? 'large' : 'medium'}
+                footer={footer}
+                footerLeading={footerLeading}
+                initialFocusRef={templateRef}
+                className='gitlab-message-template'
+            >
+                <form
+                    id={FORM_ID}
+                    className='gitlab-message-template__form'
+                    onSubmit={handleSubmit}
+                    noValidate={true}
+                >
+                    {serverError && (
+                        <div ref={errorRef}>
+                            <SectionNotice
+                                role='alert'
+                                type='danger'
+                                title={serverError}
+                            />
                         </div>
-                    </>
-                ) : (
-                    <>
-                        <label htmlFor='gitlab-message-template'>
-                            {'Message'}
-                        </label>
-                        <textarea
-                            id='gitlab-message-template'
-                            className='form-control'
-                            rows={12}
-                            value={template}
-                            onChange={(event) => setTemplate(event.target.value)}
-                        />
-                    </>
-                )}
-                {!multi && modal.help ? (
-                    <p
-                        className='help-text'
-                        style={{whiteSpace: 'pre-wrap'}}
-                    >
-                        {modal.help}
-                    </p>
-                ) : null}
-                {error && (
-                    <div className='error-text'>
-                        {error}
-                    </div>
-                )}
-            </Modal.Body>
-            <Modal.Footer>
-                <button
-                    type='button'
-                    className='btn btn-tertiary'
-                    disabled={saving}
-                    onClick={() => submit(true)}
-                >
-                    {'Clear'}
-                </button>
-                <button
-                    type='button'
-                    className='btn btn-primary'
-                    disabled={saving}
-                    onClick={() => submit(false)}
-                >
-                    {'Save'}
-                </button>
-            </Modal.Footer>
-        </Modal>
+                    )}
+                    {multi ? (
+                        <>
+                            {modal.help && <NotifyHelp help={modal.help}/>}
+                            <div className='gitlab-message-template__list'>
+                                {rows.map((row) => (
+                                    <MessageCard
+                                        key={row.rowKey}
+                                        ref={(input) => {
+                                            if (input) {
+                                                titleRefs.current.set(row.rowKey, input);
+                                            } else {
+                                                titleRefs.current.delete(row.rowKey);
+                                            }
+                                        }}
+                                        row={row}
+                                        open={openKeys.has(row.rowKey)}
+                                        errors={errors[row.rowKey]}
+                                        onToggle={() => toggleRow(row.rowKey)}
+                                        onChange={(patch) => updateRow(row.rowKey, patch)}
+                                        onRemove={() => removeRow(row.rowKey)}
+                                    />
+                                ))}
+                            </div>
+                            <div className='gitlab-message-template__add'>
+                                <Button
+                                    type='button'
+                                    emphasis='tertiary'
+                                    size='small'
+                                    leadingIcon={<Icon glyph={<PlusIcon/>}/>}
+                                    disabled={atLimit}
+                                    onClick={addRow}
+                                >
+                                    {'Add message'}
+                                </Button>
+                                {atLimit && (
+                                    <span className='gitlab-message-template__hint'>
+                                        {`A channel can have up to ${MAX_MESSAGES} messages.`}
+                                    </span>
+                                )}
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <TextArea
+                                ref={templateRef}
+                                id='gitlab-message-template'
+                                label='Message'
+                                rows={10}
+                                maxLength={TEMPLATE_MAX_LENGTH}
+                                showCharacterCount={true}
+                                value={template}
+                                placeholder='Leave empty to use the standard card.'
+                                onChange={(event) => setTemplate(event.target.value)}
+                            />
+                            {modal.help && <Markdown text={modal.help}/>}
+                        </>
+                    )}
+                </form>
+            </Modal>
+        </ModalOverlay>
     );
 };
 

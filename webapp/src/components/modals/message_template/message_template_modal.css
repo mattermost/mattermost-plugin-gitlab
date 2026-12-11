@@ -1,0 +1,141 @@
+.gitlab-message-template__form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-l, 16px);
+}
+
+.gitlab-message-template__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs, 8px);
+}
+
+.gitlab-message-template__add {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-m, 12px);
+}
+
+.gitlab-message-template__hint {
+    color: rgba(var(--center-channel-color-rgb), 0.64);
+    font-size: 12px;
+}
+
+.gitlab-message-template__confirm {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs, 8px);
+    color: var(--error-text);
+    font-size: 14px;
+}
+
+.gitlab-template-help__body {
+    margin-top: var(--spacing-xs, 8px);
+    padding: var(--spacing-m, 12px) var(--spacing-l, 16px);
+    border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+    border-radius: var(--radius-m, 8px);
+}
+
+.gitlab-template-markdown {
+    color: var(--center-channel-color);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.gitlab-template-markdown--plain {
+    white-space: pre-wrap;
+}
+
+.gitlab-template-markdown p {
+    margin: 0 0 var(--spacing-xs, 8px);
+}
+
+.gitlab-template-markdown .post-code {
+    margin: 0 0 var(--spacing-xs, 8px);
+}
+
+.gitlab-message-card {
+    border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+    border-radius: var(--radius-m, 8px);
+}
+
+.gitlab-message-card--invalid {
+    border-color: var(--error-text);
+}
+
+.gitlab-message-card__header {
+    display: flex;
+    align-items: center;
+    padding: var(--spacing-xs, 8px) var(--spacing-xs, 8px) var(--spacing-xs, 8px) var(--spacing-m, 12px);
+    gap: var(--spacing-xs, 8px);
+}
+
+.gitlab-message-card__toggle {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--center-channel-color);
+    gap: var(--spacing-xs, 8px);
+    text-align: left;
+}
+
+.gitlab-message-card__toggle:focus-visible {
+    border-radius: var(--radius-s, 4px);
+    outline: 2px solid var(--button-bg);
+    outline-offset: 2px;
+}
+
+.gitlab-message-card__title {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gitlab-message-card__title--empty {
+    color: rgba(var(--center-channel-color-rgb), 0.64);
+    font-style: italic;
+    font-weight: 400;
+}
+
+.gitlab-message-card__badge {
+    flex-shrink: 0;
+    color: var(--error-text);
+    font-size: 12px;
+}
+
+.gitlab-message-card__body {
+    display: flex;
+    flex-direction: column;
+    padding: var(--spacing-xs, 8px) var(--spacing-l, 16px) var(--spacing-l, 16px);
+    border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    gap: var(--spacing-l, 16px);
+}
+
+.gitlab-message-card__body[hidden] {
+    display: none;
+}
+
+.gitlab-notify-values {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    margin-top: calc(-1 * var(--spacing-xs, 8px));
+    gap: var(--spacing-xxs, 6px);
+}
+
+.gitlab-notify-values__hint {
+    color: rgba(var(--center-channel-color-rgb), 0.72);
+    font-size: 12px;
+}
+
+.gitlab-notify-values__chip {
+    font-family: var(--font-family-mono, monospace);
+}

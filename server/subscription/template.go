@@ -182,15 +182,16 @@ func DefaultTemplate(feature string) string {
 	}
 }
 
-// TemplateHelp lists the keys a feature accepts. It is shown under the dialog field.
+// TemplateHelp is the markdown guide shown in the template dialog: the keys a feature accepts,
+// and for notify how a CI job picks a message, with an example.
 func TemplateHelp(feature string) string {
 	switch feature {
 	case TemplatePipeline:
-		return "Keys: " + allowedKeyList(feature) + ". user is plain text, never a Mattermost mention. Pipeline direct messages are unchanged."
+		return "**Keys**: " + markdownKeyList(feature) + ". `user` is plain text, never a Mattermost mention. Pipeline direct messages are unchanged."
 	case TemplateDeployments:
-		return "Keys: " + allowedKeyList(feature) + ". user is plain text, never a Mattermost mention."
+		return "**Keys**: " + markdownKeyList(feature) + ". `user` is plain text, never a Mattermost mention."
 	case TemplateReleases:
-		return "Keys: " + allowedKeyList(feature) + ". Release events have no user field."
+		return "**Keys**: " + markdownKeyList(feature) + ". Release events have no user field."
 	case TemplateNotify:
 		return notifyPopupHelp()
 	default:
@@ -198,21 +199,25 @@ func TemplateHelp(feature string) string {
 	}
 }
 
-// notifyPopupHelp is the short guide and example shown in the collapsed help panel of the notify editor.
+// notifyPopupHelp is the markdown guide shown in the collapsible help panel of the notify editor.
+// The example sits in a code block so its markdown shows as written rather than rendered.
 func notifyPopupHelp() string {
 	return strings.TrimSpace(`
-CI jobs POST JSON to MATTERMOST_URL with X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN.
-Set "message" in the JSON to match a Title below (exact match), or omit it to post raw "text".
+CI jobs ` + "`POST`" + ` JSON to ` + "`MATTERMOST_URL`" + ` with the header ` + "`X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN`" + `.
+Set ` + "`\"message\"`" + ` in the JSON to a **Title** below (exact match), or leave it out to post the raw ` + "`\"text\"`" + `.
 
-Placeholders use {{lowercase_name}} (letters, digits, underscores). values.attachment_text renders as an attachment. @channel, @here, and @all are blocked.
+Placeholders use ` + "`{{lowercase_name}}`" + ` (letters, digits, underscores) and are filled from ` + "`values`" + `. ` + "`values.attachment_text`" + ` renders as an attachment. ` + "`@channel`" + `, ` + "`@here`" + ` and ` + "`@all`" + ` are blocked.
 
-Example:
-  Title: Coverage Report
-  Message:
-  ### Coverage {{coverage}}
-  **Package**: {{package}}
+**Example**
 
-Run /gitlab notify help or /gitlab notify examples for full curl and .gitlab-ci.yml snippets.
+` + "```" + `
+Title: Coverage Report
+Message:
+### Coverage {{coverage}}
+**Package**: {{package}}
+` + "```" + `
+
+Run ` + "`/gitlab notify help`" + ` or ` + "`/gitlab subscriptions examples notify`" + ` for full curl and ` + "`.gitlab-ci.yml`" + ` snippets.
 `)
 }
 
@@ -275,6 +280,15 @@ func validateOpenTemplate(template string) error {
 func TemplateFeature(feature string) bool {
 	_, ok := templateKeys[feature]
 	return ok
+}
+
+// markdownKeyList is allowedKeyList with each key in inline code, for the dialog help.
+func markdownKeyList(feature string) string {
+	keys := strings.Split(allowedKeyList(feature), ", ")
+	for i, key := range keys {
+		keys[i] = "`" + key + "`"
+	}
+	return strings.Join(keys, ", ")
 }
 
 func allowedKeyList(feature string) string {

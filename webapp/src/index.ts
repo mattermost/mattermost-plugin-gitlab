@@ -1,6 +1,9 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+// Compass UI component styles. Never import '@mattermost/compass-ui/styles/standalone': it overrides the user's theme.
+import '@mattermost/compass-ui/styles';
+
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {getCurrentChannelId} from 'mattermost-redux/selectors/entities/common';
 import {Store, AnyAction} from 'redux';
