@@ -135,6 +135,37 @@ const gitlabUsers: Reducer<Record<string, GitlabUsersData>, {type: string, data:
     }
 };
 
+const emptyMessageTemplateModal = {
+    visible: false,
+    channelId: '',
+    path: '',
+    feature: '',
+    template: '',
+    help: '',
+    messages: '',
+    defaultTemplate: '',
+};
+
+const messageTemplateModal = (state = emptyMessageTemplateModal, action: {type: string, data?: typeof emptyMessageTemplateModal}) => {
+    switch (action.type) {
+    case ActionTypes.OPEN_MESSAGE_TEMPLATE_MODAL:
+        return {
+            visible: true,
+            channelId: action.data?.channelId ?? '',
+            path: action.data?.path ?? '',
+            feature: action.data?.feature ?? '',
+            template: action.data?.template ?? '',
+            help: action.data?.help ?? '',
+            messages: action.data?.messages ?? '',
+            defaultTemplate: action.data?.defaultTemplate ?? '',
+        };
+    case ActionTypes.CLOSE_MESSAGE_TEMPLATE_MODAL:
+        return emptyMessageTemplateModal;
+    default:
+        return state;
+    }
+};
+
 const isCreateIssueModalVisible = (state = false, action: {type: string}) => {
     switch (action.type) {
     case ActionTypes.OPEN_CREATE_ISSUE_MODAL:
@@ -238,6 +269,7 @@ export default combineReducers({
     clientId,
     gitlabUsers,
     isCreateIssueModalVisible,
+    messageTemplateModal,
     yourProjects,
     createIssueModal,
     postIdForAttachCommentToIssueModal,

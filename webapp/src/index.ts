@@ -15,6 +15,7 @@ import UserAttribute from './components/user_attribute';
 import CreateIssuePostMenuAction from './components/post_options/create_issue';
 import AttachCommentToIssuePostMenuAction from './components/post_options/attach_comment_to_issue';
 import CreateIssueModal from './components/modals/create_issue/create_issue_modal';
+import MessageTemplateModal from './components/modals/message_template/message_template_modal';
 import AttachCommentToIssueModal from './components/modals/attach_comment_to_issue/attach_comment_to_issue_modal';
 import GitLabRHS from './components/gitlab_rhs';
 import LinkTooltip from './components/link_tooltip';
@@ -30,6 +31,7 @@ import {
     handleReconnect,
     handleRefresh,
     handleOpenCreateIssueModal,
+    handleOpenMessageTemplateModal,
     handleChannelSubscriptionsUpdated,
 } from './websocket';
 import manifest from './manifest';
@@ -62,6 +64,7 @@ class PluginClass {
         registry.registerBottomTeamSidebarComponent(TeamSidebar);
         registry.registerPopoverUserAttributesComponent(UserAttribute);
         registry.registerRootComponent(CreateIssueModal);
+        registry.registerRootComponent(MessageTemplateModal);
         registry.registerPostDropdownMenuAction({
             text: CreateIssuePostMenuAction,
             action: (postId: string) => {
@@ -121,6 +124,10 @@ class PluginClass {
         registry.registerWebSocketEventHandler(
             `custom_${id}_create_issue`,
             handleOpenCreateIssueModal(store),
+        );
+        registry.registerWebSocketEventHandler(
+            `custom_${id}_message_template`,
+            handleOpenMessageTemplateModal(store),
         );
         registry.registerWebSocketEventHandler(
             `custom_${id}_gitlab_channel_subscriptions_updated`,

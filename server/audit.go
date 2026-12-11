@@ -90,6 +90,38 @@ func (p AddWebhookAuditResult) Auditable() map[string]any {
 	return map[string]any{"hook_id": p.HookID, "url": p.URL, "scope": p.Scope}
 }
 
+// PublishNotifyAuditParams records /gitlab notify add. The token value is omitted.
+type PublishNotifyAuditParams struct {
+	MattermostUserID string `json:"mattermost_user_id"`
+	GitlabUsername   string `json:"gitlab_username"`
+	Namespace        string `json:"namespace"`
+	Protected        bool   `json:"protected"`
+}
+
+func (p PublishNotifyAuditParams) Auditable() map[string]any {
+	return map[string]any{
+		"mattermost_user_id": p.MattermostUserID,
+		"gitlab_username":    p.GitlabUsername,
+		"namespace":          p.Namespace,
+		"protected":          p.Protected,
+	}
+}
+
+// NotifyPostAuditParams holds request audit data for a CI notify post. The body is omitted.
+type NotifyPostAuditParams struct {
+	Repository string `json:"repository"`
+	ChannelID  string `json:"channel_id"`
+	TextLength int    `json:"text_length"`
+}
+
+func (p NotifyPostAuditParams) Auditable() map[string]any {
+	return map[string]any{
+		"repository":  p.Repository,
+		"channel_id":  p.ChannelID,
+		"text_length": p.TextLength,
+	}
+}
+
 // ReEncryptUserDataAuditParams holds request audit data for the reEncryptUserData operation.
 type ReEncryptUserDataAuditParams struct {
 	TotalUsers int `json:"total_users"`
