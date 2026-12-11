@@ -30,6 +30,13 @@ module.exports = {
                 },
             },
             {
+
+                // Compass UI ships ES modules with extensionless relative imports.
+                test: /\.m?js$/,
+                include: /node_modules[\\/]@mattermost[\\/]compass-ui/,
+                resolve: {fullySpecified: false},
+            },
+            {
                 test: /\.css$/,
                 use: [
                     {

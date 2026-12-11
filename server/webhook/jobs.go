@@ -48,28 +48,12 @@ func (w *webhook) handleChannelJob(ctx context.Context, event *gitlab.JobEvent) 
 	fullNamespacePath := fmt.Sprintf("%s/%s", namespaceMetadata.Namespace, namespaceMetadata.Project)
 	message += fmt.Sprintf("**Repository**: [%s](%s)\n", fullNamespacePath, event.Repository.GitHTTPURL)
 	message += fmt.Sprintf("**Triggered By**: %s\n", senderGitlabUsername)
-	message += fmt.Sprintf("**Visit job [here](%s)** \n", w.gitlabRetreiver.GetJobURL(fullNamespacePath, event.BuildID))
-	toChannels := make([]string, 0)
+	jobURL := w.gitlabRetreiver.GetJobURL(fullNamespacePath, event.BuildID)
+	message += fmt.Sprintf("**Visit job [here](%s)** \n", jobURL)
 	subs := w.gitlabRetreiver.GetSubscribedChannelsForProject(
 		ctx, namespaceMetadata.Namespace, namespaceMetadata.Project,
 		repo.Visibility == gitlab.PublicVisibility,
 		false,
 	)
-	for _, sub := range subs {
-		if !sub.Jobs() {
-			continue
-		}
-
-		toChannels = append(toChannels, sub.ChannelID)
-	}
-	if len(toChannels) > 0 {
-		res = append(res, &HandleWebhook{
-			From:       senderGitlabUsername,
-			Message:    message,
-			ToUsers:    []string{},
-			ToChannels: toChannels,
-		})
-	}
-
-	return res, nil
+	return jobPostsForSubs(subs, message, senderGitlabUsername), nil
 }
