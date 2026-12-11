@@ -22,6 +22,7 @@ import (
 
 	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
 	mocks "github.com/mattermost/mattermost-plugin-gitlab/server/gitlab/mocks"
+	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
 type subscribeCommandTest struct {
@@ -52,6 +53,10 @@ type subscribeCommandTest struct {
 	getLabelsErr              error
 	rejectsWithoutWrite       bool
 	expectHookLookup          bool
+	// notifySettingOff leaves Enable Notify Posts off for a command that names notify.
+	notifySettingOff bool
+	// channelType overrides the open channel used for the subscription. Empty means open.
+	channelType model.ChannelType
 }
 
 const (
@@ -157,6 +162,31 @@ var subscribeCommandTests = []subscribeCommandTest{
 		want:       invalidSubscribeSubCommand,
 	},
 	{
+		testName:   "Subscriptions help",
+		parameters: []string{"help"},
+		want:       subscriptionHelpText(),
+	},
+	{
+		testName:   "Subscriptions help notify",
+		parameters: []string{"help", "notify"},
+		want:       subscriptionExamplesText(true),
+	},
+	{
+		testName:   "Subscriptions examples",
+		parameters: []string{"examples"},
+		want:       subscriptionExamplesText(false),
+	},
+	{
+		testName:   "Subscriptions add examples",
+		parameters: []string{"add", "examples"},
+		want:       subscriptionExamplesText(false),
+	},
+	{
+		testName:   "Subscriptions add help notify",
+		parameters: []string{"add", "help", "notify"},
+		want:       subscriptionExamplesText(true),
+	},
+	{
 		testName:      "Group confidential_issues subscription denied without group access",
 		parameters:    []string{"add", "group", "confidential_issues"},
 		mockGitlab:    true,
@@ -183,6 +213,43 @@ var subscribeCommandTests = []subscribeCommandTest{
 		groupOnly:        true,
 		expectHookLookup: true,
 		// GetGroup is not mocked here, so gomock fails the test if it is called.
+	},
+	{
+		testName:            "Notify subscribe is rejected when the setting is off",
+		parameters:          []string{"add", "group/project", "notify"},
+		want:                notifyDisabledMessage,
+		notifySettingOff:    true,
+		rejectsWithoutWrite: true,
+	},
+	{
+		testName:            "Notify subscribe is rejected in a direct message",
+		parameters:          []string{"add", "group/project", "notify"},
+		want:                notifyChannelMessage,
+		channelType:         model.ChannelTypeDirect,
+		rejectsWithoutWrite: true,
+	},
+	{
+		testName:            "Notify subscribe is rejected in a group message",
+		parameters:          []string{"add", "group", "notify"},
+		want:                notifyChannelMessage,
+		channelType:         model.ChannelTypeGroup,
+		rejectsWithoutWrite: true,
+	},
+	{
+		testName:                  "Notify subscribe on a public project does not open the editor without Reporter",
+		parameters:                []string{"add", "group/project", "notify"},
+		mockGitlab:                true,
+		want:                      "Successfully subscribed to group/project.\n" + templateEditPermissionMessage,
+		mattermostURL:             "example.com",
+		publicProjectNoMembership: true,
+	},
+	{
+		testName:      "Notify subscribe on a group does not open the editor without Reporter",
+		parameters:    []string{"add", "group", "notify"},
+		mockGitlab:    true,
+		groupOnly:     true,
+		want:          "Successfully subscribed to group.\n" + templateEditPermissionMessage,
+		mattermostURL: "example.com",
 	},
 	{
 		testName:                  "Non-member can subscribe to a public project",
@@ -343,6 +410,13 @@ var subscribeCommandTests = []subscribeCommandTest{
 	},
 }
 
+func TestStarOmitsNotifyWhenTheSettingIsOff(t *testing.T) {
+	features := omitNotifyFeature(subscription.NormalizeFeatures("*"))
+	assert.NotContains(t, features, "notify")
+	assert.Contains(t, features, "issues")
+	assert.Empty(t, (&Plugin{}).notifySubscriptionRefusal("channel", features, "*", &configuration{}))
+}
+
 func TestSubscribeCommand(t *testing.T) {
 	for _, test := range subscribeCommandTests {
 		t.Run(test.testName, func(t *testing.T) {
@@ -354,9 +428,16 @@ func TestSubscribeCommand(t *testing.T) {
 			}
 
 			p, api := getTestPlugin(t, mockCtrl, test)
-			subscribeMessage, _ := p.subscribeCommand(context.Background(), test.parameters, channelID, &configuration{}, userInfo)
+			config := &configuration{}
+			if strings.Contains(strings.Join(test.parameters, " "), "notify") && !test.notifySettingOff {
+				config.EnableNotify = true
+			}
+			subscribeMessage, _ := p.subscribeCommand(context.Background(), test.parameters, channelID, config, userInfo)
 
 			assert.Equal(t, test.want, subscribeMessage, "Subscribe command message should be the same.")
+			if strings.Contains(test.want, templateEditPermissionMessage) {
+				api.AssertNotCalled(t, "PublishWebSocketEvent", wsEventMessageTemplate, mock.Anything, mock.Anything)
+			}
 			if test.rejectsWithoutWrite {
 				api.AssertNotCalled(t, "KVSet", SubscriptionsKey, mock.Anything)
 				api.AssertNotCalled(t, "KVSetWithOptions", SubscriptionsKey, mock.Anything, mock.Anything)
@@ -470,6 +551,11 @@ Triggers:
 		want:       "Unknown webhook command: invalid",
 	},
 	{
+		testName:   "Webhook help",
+		parameters: []string{"help"},
+		want:       webhookHelpText(),
+	},
+	{
 		testName:   "List missing namespace",
 		parameters: []string{"list"},
 		want:       "Unknown action, please use `/gitlab help` to see all actions available.",
@@ -577,15 +663,22 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 		if test.expectHookLookup {
 			mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, test.projectHookErr)
 		}
+		if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+			mockedClient.EXPECT().GroupAccessLevel(gomock.Any(), gomock.Any(), gomock.Any(), "group").Return(gitLabAPI.GuestPermissions, nil)
+		}
 	default:
 		mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("group", "project", false, nil)
 		switch {
 		case test.getProjectErr != nil:
 			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, test.getProjectErr)
 		case test.publicProjectNoMembership:
-			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
+			projectCall := mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
 				Visibility: gitLabAPI.PublicVisibility,
 			}, nil)
+			// Subscribe checks visibility, then a notify subscription checks the role again.
+			if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+				projectCall.Times(2)
+			}
 		default:
 			mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{
 				Permissions: &gitLabAPI.Permissions{
@@ -632,8 +725,13 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 	api := &plugintest.API{}
 	api.On("GetConfig", mock.Anything).Return(conf)
 	api.On("KVGet", "user_id_usertoken").Return([]byte(encryptedToken), nil)
-	api.On("KVGet", "user_id_userinfo").Return(subVal, nil).Once()
-	api.On("KVGet", "user_id_gitlabtoken").Return(jsonInfo, nil).Once()
+	if strings.Contains(strings.Join(test.parameters, " "), "notify") {
+		// Notify checks the GitLab role after the subscribe check, so the user record is read twice.
+		api.On("KVGet", "user_id_userinfo").Return(jsonInfo, nil)
+	} else {
+		api.On("KVGet", "user_id_userinfo").Return(subVal, nil).Once()
+		api.On("KVGet", "user_id_gitlabtoken").Return(jsonInfo, nil).Once()
+	}
 	api.On("KVGet", "subscriptions").Return(subVal, nil)
 
 	api.On("KVSet", mock.Anything, mock.Anything).Return(nil)
@@ -658,7 +756,16 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 		mock.AnythingOfType("string"),
 		mock.AnythingOfType("string"),
 		mock.AnythingOfType("string"))
+	channelType := test.channelType
+	if channelType == "" {
+		channelType = model.ChannelTypeOpen
+	}
+	api.On("GetChannel", mock.Anything).Return(&model.Channel{Id: "12345", TeamId: "team-id", Type: channelType}, nil)
+	api.On("GetTeamMember", "team-id", "bot-id").Return(&model.TeamMember{TeamId: "team-id", UserId: "bot-id"}, nil)
+	api.On("GetChannelMember", mock.Anything, "bot-id").Return(&model.ChannelMember{ChannelId: "12345", UserId: "bot-id"}, nil)
+	api.On("HasPermissionToChannel", "bot-id", mock.Anything, model.PermissionCreatePost).Return(true, nil)
 
+	p.BotUserID = "bot-id"
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -834,6 +941,25 @@ func TestAddWebhookCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWebhookEventListClosesAfterAllEvents(t *testing.T) {
+	events := webhookEventAutocompleteItems("/gitlab webhook add group/proj ")
+	require.NotEmpty(t, events)
+	for _, item := range events {
+		assert.NotEmpty(t, item.HelpText, item.Item)
+	}
+	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj * "))
+	assert.Empty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj *noSSL "))
+	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj PipelineEvents "))
+	assert.NotEmpty(t, webhookEventAutocompleteItems("/gitlab webhook add group/proj *"))
+}
+
+func TestWebhookAddNotifyRedirectsToNotifyCommand(t *testing.T) {
+	p := new(Plugin)
+	got := p.webhookCommand(context.Background(), []string{"add", "group/proj", "notify", "all-branches"}, &gitlab.UserInfo{}, true)
+	assert.Contains(t, got, "/gitlab notify add group/proj all-branches")
+	assert.NotContains(t, got, "Webhook Created")
 }
 
 func TestAddWebhookCommandCustomURLRequiresToken(t *testing.T) {

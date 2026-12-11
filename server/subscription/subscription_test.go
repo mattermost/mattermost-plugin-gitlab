@@ -61,6 +61,20 @@ func TestNewSubscriptionAll(t *testing.T) {
 	assert.Equal(t, []string{}, labels)
 }
 
+func TestNormalizeFeaturesStarIncludesNotify(t *testing.T) {
+	got := NormalizeFeatures("*")
+	s, err := New("channel", "user", got, "group/proj")
+	require.NoError(t, err)
+	assert.True(t, s.HasFeature("notify"))
+	assert.True(t, s.HasFeature("jobs"))
+	assert.True(t, s.HasFeature("merges"))
+	assert.Equal(t, "jobs,notify,merges", NormalizeFeatures("jobs, notify, merges"))
+
+	mixed, err := New("channel", "user", NormalizeFeatures("jobs,notify,merges"), "group/proj")
+	require.NoError(t, err)
+	assert.True(t, mixed.HasFeature("notify"))
+}
+
 func TestNewSubscriptionUnknown(t *testing.T) {
 	s, err := New("", "", "unknown,merges,missing", "")
 	assert.Nil(t, s)

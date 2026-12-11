@@ -161,6 +161,64 @@ func TestEffectiveAccess(t *testing.T) {
 	}
 }
 
+func TestHandleWebhookNotifyTokenDoesNotAuthorizeHookEvents(t *testing.T) {
+	const token = "abc123notifytoken"
+	p := &Plugin{configuration: &configuration{WebhookSecret: "secret", EnableNotify: true}}
+	api := &plugintest.API{}
+	api.On("KVGet", notifyTokenPrefix+hashNotifyKey(token)).Return([]byte(`"group/proj"`), nil)
+	scopeRecord, marshalErr := json.Marshal(notifyScopeRecord{TokenHash: hashNotifyKey(token), Scope: "group/proj"})
+	require.NoError(t, marshalErr)
+	api.On("KVGet", notifyScopePrefix+hashNotifyKey("group/proj")).Return(scopeRecord, nil)
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	eventReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"project":"group/proj/app","text":"hi"}`))
+	eventReq.Header.Set("X-Gitlab-Token", token)
+	eventReq.Header.Set("X-Gitlab-Event", "Pipeline Hook")
+	eventResp := httptest.NewRecorder()
+	p.handleWebhook(eventResp, eventReq)
+	assert.Equal(t, http.StatusUnauthorized, eventResp.Result().StatusCode)
+
+	outside := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"project":"other/app","text":"hi"}`))
+	outside.Header.Set("X-Gitlab-Token", token)
+	outsideResp := httptest.NewRecorder()
+	p.handleWebhook(outsideResp, outside)
+	assert.Equal(t, http.StatusUnauthorized, outsideResp.Result().StatusCode)
+
+	api.On("KVGet", SubscriptionsKey).Return(nil, nil)
+	inside := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"project":"group/proj/app","text":"hi"}`))
+	inside.Header.Set("X-Gitlab-Token", token)
+	insideResp := httptest.NewRecorder()
+	p.handleWebhook(insideResp, inside)
+	assert.Equal(t, http.StatusNotFound, insideResp.Result().StatusCode)
+}
+
+func TestHandleWebhookLimitsUntrustedBody(t *testing.T) {
+	p := &Plugin{configuration: &configuration{WebhookSecret: "secret"}}
+	big := bytes.Repeat([]byte("a"), int(notifyMaxBodyBytes)+1)
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(big))
+	req.Header.Set("X-Gitlab-Token", "not-the-secret")
+	recorder := httptest.NewRecorder()
+	p.handleWebhook(recorder, req)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, recorder.Result().StatusCode)
+
+	eventReq := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(big))
+	eventReq.Header.Set("X-Gitlab-Token", "not-the-secret")
+	eventReq.Header.Set("X-Gitlab-Event", "Pipeline Hook")
+	eventRecorder := httptest.NewRecorder()
+	p.handleWebhook(eventRecorder, eventReq)
+	assert.Equal(t, http.StatusUnauthorized, eventRecorder.Result().StatusCode)
+}
+
+func TestProjectInNotifyScope(t *testing.T) {
+	assert.True(t, projectInNotifyScope("group/proj", "group"))
+	assert.True(t, projectInNotifyScope("group/sub/proj", "group"))
+	assert.True(t, projectInNotifyScope("group/proj", "group/proj"))
+	assert.False(t, projectInNotifyScope("group-other/proj", "group"))
+	assert.False(t, projectInNotifyScope("other/proj", "group/proj"))
+}
+
 func TestHandleWebhookBadSecret(t *testing.T) {
 	p := &Plugin{configuration: &configuration{WebhookSecret: "secret"}}
 	req := httptest.NewRequest("POST", "http://example.com/foo", bytes.NewBufferString(""))

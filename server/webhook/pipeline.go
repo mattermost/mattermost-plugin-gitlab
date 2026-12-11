@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/xanzy/go-gitlab"
+
+	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
 func (w *webhook) HandlePipeline(ctx context.Context, event *gitlab.PipelineEvent) ([]*HandleWebhook, error) {
@@ -69,29 +71,23 @@ func (w *webhook) handleChannelPipeline(ctx context.Context, event *gitlab.Pipel
 		return res, nil
 	}
 
-	toChannels := make([]string, 0)
 	namespace, project := normalizeNamespacedProject(repo.PathWithNamespace)
 	subs := w.gitlabRetreiver.GetSubscribedChannelsForProject(
 		ctx, namespace, project,
 		repo.Visibility == gitlab.PublicVisibility,
 		false,
 	)
-	for _, sub := range subs {
-		if !sub.Pipeline() {
-			continue
-		}
-
-		toChannels = append(toChannels, sub.ChannelID)
+	values := map[string]string{
+		"status":         event.ObjectAttributes.Status,
+		"source":         event.ObjectAttributes.Source,
+		"ref":            event.ObjectAttributes.Ref,
+		"sha":            event.ObjectAttributes.SHA,
+		"commit_message": event.Commit.Message,
+		"user":           eventUserText(event.User, true),
+		"project":        repo.PathWithNamespace,
+		"project_url":    repo.WebURL,
+		"pipeline_url":   w.gitlabRetreiver.GetPipelineURL(repo.PathWithNamespace, event.ObjectAttributes.ID),
+		"icon":           pipelineIcon(event.ObjectAttributes.Status),
 	}
-
-	if len(toChannels) > 0 {
-		res = append(res, &HandleWebhook{
-			From:       senderGitlabUsername,
-			Message:    message,
-			ToUsers:    []string{},
-			ToChannels: toChannels,
-		})
-	}
-
-	return res, nil
+	return messagesForSubs(subs, (*subscription.Subscription).Pipeline, subscription.TemplatePipeline, message, values, senderGitlabUsername), nil
 }

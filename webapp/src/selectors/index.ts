@@ -69,6 +69,8 @@ export const getSidebarData = createSelector(
 
 export const isCreateIssueModalVisible = (state: GlobalState) => getPluginState(state).isCreateIssueModalVisible;
 
+export const getMessageTemplateModal = (state: GlobalState) => getPluginState(state).messageTemplateModal;
+
 export const isAttachCommentToIssueModalVisible = (state: GlobalState) => getPluginState(state).isAttachCommentToIssueModalVisible;
 
 export const getCreateIssueModalContents = (state: GlobalState) => {

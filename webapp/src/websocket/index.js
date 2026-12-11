@@ -6,6 +6,7 @@ import Constants from '../constants';
 import {
     getConnected,
     openCreateIssueModalWithoutPost,
+    openMessageTemplateModal,
     getLHSData,
 } from '../actions';
 import manifest from '../manifest';
@@ -69,6 +70,23 @@ export function handleOpenCreateIssueModal(store) {
             return;
         }
         store.dispatch(openCreateIssueModalWithoutPost(msg.data.title, msg.data.channel_id));
+    };
+}
+
+export function handleOpenMessageTemplateModal(store) {
+    return (msg) => {
+        if (!msg.data) {
+            return;
+        }
+        store.dispatch(openMessageTemplateModal({
+            channelId: msg.data.channel_id,
+            path: msg.data.path,
+            feature: msg.data.feature,
+            template: msg.data.template,
+            help: msg.data.help,
+            messages: msg.data.messages || '[]',
+            defaultTemplate: msg.data.default_template || '',
+        }));
     };
 }
 

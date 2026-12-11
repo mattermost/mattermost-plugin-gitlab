@@ -353,6 +353,10 @@ export class GitlabApi {
         return items;
     }
 
+    async getProjectVariable(projectId: number, key: string) {
+        return this.request<{key: string; value: string}>('GET', `/projects/${projectId}/variables/${encodeURIComponent(key)}`);
+    }
+
     private async request<T>(method: string, apiPath: string, body?: unknown): Promise<T> {
         const response = await this.send(method, apiPath, body);
         const text = await response.text();

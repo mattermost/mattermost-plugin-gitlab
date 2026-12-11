@@ -219,6 +219,36 @@ export function closeCreateIssueModal() {
     };
 }
 
+export function openMessageTemplateModal(data: {channelId: string, path: string, feature: string, template: string, help: string, messages: string, defaultTemplate: string}) {
+    return {
+        type: ActionTypes.OPEN_MESSAGE_TEMPLATE_MODAL,
+        data,
+    };
+}
+
+export function closeMessageTemplateModal() {
+    return {
+        type: ActionTypes.CLOSE_MESSAGE_TEMPLATE_MODAL,
+    };
+}
+
+export function saveMessageTemplate(payload: {channel_id: string, path: string, feature: string, template: string, messages?: {title: string, template: string}[], clear: boolean}) {
+    return async () => {
+        try {
+            const data = await Client.saveMessageTemplate(payload);
+            return {data};
+        } catch (error) {
+            const raw = (error as {message?: string}).message || '';
+            try {
+                const parsed = JSON.parse(raw) as {message?: string};
+                return {error: {message: parsed.message || raw}};
+            } catch {
+                return {error: {message: raw || 'Could not save the template.'}};
+            }
+        }
+    };
+}
+
 export function createIssue(payload: IssueBody) {
     return async (dispatch: Dispatch<AnyAction>) => {
         let data;

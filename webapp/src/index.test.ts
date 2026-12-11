@@ -113,6 +113,7 @@ jest.mock('./components/user_attribute', () => ({__esModule: true, default: () =
 jest.mock('./components/post_options/create_issue', () => ({__esModule: true, default: 'Create Issue'}));
 jest.mock('./components/post_options/attach_comment_to_issue', () => ({__esModule: true, default: 'Attach Comment'}));
 jest.mock('./components/modals/create_issue/create_issue_modal', () => ({__esModule: true, default: () => null}));
+jest.mock('./components/modals/message_template/message_template_modal', () => ({__esModule: true, default: () => null}));
 jest.mock('./components/modals/attach_comment_to_issue/attach_comment_to_issue_modal', () => ({
     __esModule: true,
     default: () => null,
@@ -138,6 +139,7 @@ jest.mock('./websocket', () => ({
     handleReconnect: jest.fn(() => jest.fn()),
     handleRefresh: jest.fn(() => jest.fn()),
     handleOpenCreateIssueModal: jest.fn(() => jest.fn()),
+    handleOpenMessageTemplateModal: jest.fn(() => jest.fn()),
     handleChannelSubscriptionsUpdated: jest.fn(() => jest.fn()),
 }));
 

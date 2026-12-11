@@ -35,6 +35,7 @@ You can specify which events trigger a notification. They can see:
 - deployments - includes deployment status updates
 - releases - includes release published notifications
 - jobs - includes CI/CD job notifications
+- notify - a pipeline job posts its own message through the plugin webhook. Setup, templates, and artifact examples are in [docs/ci-notify.md](docs/ci-notify.md).
 - label:"<labelname>" - must include "merges" or "issues" in feature list when using a label
 - Defaults to "merges,issues,tag"
 
