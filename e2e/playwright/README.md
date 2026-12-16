@@ -18,15 +18,20 @@ The suite needs Node.js 20 or newer. GitLab needs about 4 GB of RAM. The first b
 
 ## Running
 
-From the repo root:
+From the repo root, build the plugin bundle once:
 
 ```sh
-make e2e-env-up    # Mattermost 12.0, Postgres, GitLab CE, and a GitLab runner
-make e2e              # build the plugin bundle, install deps, run the suite
-make e2e-env-down  # stop and wipe both servers
+make dist
 ```
 
-Or from this directory, after `make dist` and `make e2e-env-up`:
+Then, from this directory:
+
+```sh
+npm run server:up     # Mattermost 12.0, Postgres, GitLab CE, and a GitLab runner
+npm run server:down   # stop and wipe both servers
+```
+
+With the servers up:
 
 ```sh
 npm ci && npx playwright install chromium

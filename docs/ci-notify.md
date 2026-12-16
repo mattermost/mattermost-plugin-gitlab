@@ -1,91 +1,118 @@
 # CI notify posts
 
-`notify` is a channel subscription. A pipeline job writes the message and POSTs it to the plugin webhook. The plugin fills one saved template and posts it in Mattermost.
+A notify post is a message a GitLab CI job sends to a Mattermost channel. The job POSTs a small JSON body to the plugin. The plugin fills a saved template and posts it as the GitLab bot.
 
-The feature stays off until a system admin turns on **Enable Notify Posts** in the GitLab plugin settings. Direct messages and group messages cannot subscribe to it.
+Notify is different from GitLab hooks. A hook sends GitLab's own event cards, such as a pipeline card. A notify post sends the message your job writes, under a title you saved in the channel. No GitLab hook is created for notify.
 
-GitLab's own job hook is a different feature, `jobs`. That hook posts one fixed status card. A notify request posts one message: the title named in the JSON.
+Notify is off by default. A system admin turns on **Enable Notify Posts** in the System Console first. Direct messages and group messages cannot subscribe to notify.
 
-The post is written as the GitLab bot. Mattermost rejects that post unless the bot is in the channel, so `subscriptions add` adds the bot to the team and the channel. A notify-only subscription still does not need a GitLab project hook.
+## How the pieces fit
 
-In the channel:
-
-```text
-/gitlab subscriptions help
-/gitlab subscriptions examples notify
-/gitlab webhook help
-```
-
-`subscriptions help` is the feature list. `examples notify` is the setup and the templates. `notify help` explains how to publish the CI variables. `notify add` publishes them. `webhook help` is the GitLab hook side. `add` still replaces the feature list. `jobs,notify,merges` and `*` both contain `notify`, so both open the editor. The merge request feature is `merges`. `merge_request` is rejected.
+| Piece | Set up with | Stored in |
+|---|---|---|
+| Notify variables | `/gitlab notify add` | GitLab CI/CD variables on the project or group |
+| Channel subscription | `/gitlab subscriptions add owner/repo notify` | The channel |
+| Saved messages | The notify message editor | The channel subscription |
+| The job | `.gitlab-ci.yml` | Your repository |
 
 ## One-time setup
 
-1. Connect your GitLab account with `/gitlab connect`.
-2. A Maintainer or Owner publishes the job's variables with `/gitlab notify add`. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. The command does not create a GitLab hook. With no extra word, both variables are limited to protected branches and tags. `all-branches` publishes them for every branch. A GitLab hook, when you want event cards, is a separate `/gitlab webhook add`. Running `notify add` again replaces the token.
+### 1. Connect your GitLab account
+
+Run `/gitlab connect` in Mattermost. See [Connect your GitLab account](connect-gitlab.md).
+
+### 2. Publish the CI variables
+
+A Maintainer or Owner on the project runs:
 
 ```text
 /gitlab notify add owner/repo
-/gitlab notify add top-level-group all-branches
-/gitlab webhook add owner/repo PipelineEvents
 ```
 
-3. In the channel that should receive the report, subscribe the project and open the editor:
+The command writes two CI/CD variables on that project:
+
+- `MATTERMOST_URL`: the full plugin webhook URL.
+- `MATTERMOST_NOTIFY_TOKEN`: a token for that project path. It is not the Webhook Secret.
+
+The variables are limited to protected branches and tags by default. Add `all-branches` to publish them for every branch:
+
+```text
+/gitlab notify add owner/repo all-branches
+```
+
+Publishing does not create a GitLab hook. Running `notify add` again replaces the token, and the old token stops working.
+
+![Reply after publishing notify variables](images/gitlab-plugin/notify-add-confirmation.png)
+
+Publish on a group to share one token across its projects. Projects and subgroups inherit the group variables unless inheritance is off. A project's own variables override the group's. Posts from a group token go to channels subscribed to the group, not to a channel subscribed only to one child project. Run `notify add` on the child project when its own channel should receive the post.
+
+### 3. Subscribe the channel and open the editor
+
+In the channel that should receive the posts:
 
 ```text
 /gitlab subscriptions add owner/repo notify
 ```
 
-`owner/repo` is the GitLab project path, the same string as `CI_PROJECT_PATH`. `group/proj` fails with `Resource with such path is not found` unless that project exists on the GitLab instance this plugin is connected to.
+Use the GitLab project path, the same value as `CI_PROJECT_PATH`. A path that does not exist on your GitLab instance fails with `Resource with such path is not found.`
 
-4. The notify popup opens when the person running the command has Reporter or higher on that GitLab project or group. **Default** stays first and its text stays `{{text}}` until you check **Change the default notify message**. Click **Add message** for each report you want. Save. Below Reporter, the subscription is still saved and the editor does not open. Channel membership is not enough. A public project does not waive the role. Guest and Planner are not enough. Access inherited from a parent group counts.
-5. Reopen the editor later with the same role:
+The message editor opens when you have Reporter or higher on the project or group. Users with less access still subscribe, but the editor stays closed. A public project does not change that rule.
+
+![The notify message editor with the help panel collapsed](images/gitlab-plugin/notify-message-editor.png)
+
+### 4. Add a saved message
+
+In the editor, select **+ Add message** and fill in:
+
+- **Title:** the name a job uses to choose this message. Titles match exactly, including capitals. Use something like `Coverage Report`.
+- **Message:** the Mattermost markdown to post. Use `{{name}}` placeholders where the job will supply values.
+
+![A saved message with a title and placeholders](images/gitlab-plugin/notify-message-editor-custom-title.png)
+
+Select **Save**. Reopen the editor later with:
 
 ```text
 /gitlab subscriptions message owner/repo notify
 ```
 
-6. Confirm the titles:
+Confirm the saved titles with:
 
 ```text
 /gitlab subscriptions list
 ```
 
-A saved coverage report looks like this:
+## Message rules
 
-```text
-* `owner/repo` - notify
-  notify: on
-  notify messages:
-  * Default
-  * Coverage Report
-```
+| Rule | Detail |
+|---|---|
+| Placeholders | `{{lowercase_name}}`. Letters, digits, and underscores. Any name works. |
+| Missing values | A placeholder the job does not send is replaced with an empty string. |
+| Attachment | `values.attachment_text` renders as an attachment under the heading. |
+| Title match | Exact, including capitals. |
+| Default | `Default` posts `values.text`. The Default template is `{{text}}`. |
+| Limits | 10 messages per channel. Titles are unique, at most 80 characters. |
+| Blocked words | `@channel`, `@here`, and `@all` cannot appear in a title or message. |
 
-`subscriptions add` replaces the feature list. To keep job cards and notify posts, subscribe with both:
+## The job
 
-```text
-/gitlab subscriptions add owner/repo jobs,notify
-```
+### Variables
 
-That command opens the notify popup. Job cards stay the standard status card. The GitLab bot joins the channel because the posts are from the bot. GitLab still needs a project hook (`/gitlab webhook add owner/repo`) for the job cards. The notify curl does not go through that hook delivery. The job calls the webhook URL itself.
+The job reads two CI/CD variables:
 
-`subscriptions add` replaces the whole feature list. `add owner/repo jobs` drops `notify` and deletes the saved notify messages. Include every feature you want to keep.
+| Variable | Masked | Value |
+|---|---|---|
+| `MATTERMOST_URL` | No | The plugin webhook URL. Masked variables cannot contain `/`, so this one is unmasked. |
+| `MATTERMOST_NOTIFY_TOKEN` | Yes | The token that `notify add` published. |
 
-## Webhook request
-
-The URL is:
+The webhook URL has this form:
 
 ```text
 https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/webhook
 ```
 
-Set two CI/CD variables:
+### Request
 
-| Variable | Masked | Value |
-|---|---|---|
-| `MATTERMOST_URL` | no | The webhook URL above. Masked variables cannot contain `/`. |
-| `MATTERMOST_NOTIFY_TOKEN` | yes | The notify token published by `notify add`. It is not the Webhook Secret. |
-
-The job sends:
+The job sends JSON with `curl`:
 
 ```bash
 curl --fail --silent --show-error \
@@ -96,164 +123,56 @@ curl --fail --silent --show-error \
   "${MATTERMOST_URL}"
 ```
 
-Do not set `X-Gitlab-Event`. That header means the body is a GitLab hook payload. Do not send `Authorization: Bearer`. A bearer token is ignored. A missing token, the wrong token, or the notify token together with `X-Gitlab-Event` returns `401` with the body `Not authorized`.
+Follow these rules for the request:
 
-`project` in the JSON must be the subscribed path. The plugin posts to every channel that has `notify` on for that project.
+- Send the token in `X-Gitlab-Token`.
+- Do not send `X-Gitlab-Event`. That header marks a GitLab hook payload, and the plugin rejects a notify token that arrives with it.
+- Do not send `Authorization: Bearer`. The plugin ignores bearer tokens.
+- Keep the body under 256 KB.
+- Post no more than 40 bodies per project each minute.
 
-## How a title is chosen
+### Body
 
-`message` is the popup title. The match is exact, including capitals.
-
-| `message` | Result |
-|---|---|
-| `Coverage Report` | Only the Coverage Report template. Default is not posted. |
-| `Test Report` | Only the Test Report template. |
-| `Default` | The Default template, which prints `values.text`. |
-| omitted | No template. `text` and `attachments` are posted as sent. |
-| unknown title | `400` and `no notify message named "..."`. Nothing is posted. |
-
-A channel can store 10 notify messages. Each title is one line, at most 80 characters, and unique. Titles and bodies cannot contain `@channel`, `@here`, or `@all`.
-
-Placeholders are `{{key}}` with a lowercase name: letters, digits, and underscores. Any name is allowed. Keys the job does not send are replaced with an empty string. The template has no conditionals.
-
-`attachment_text` inside `values` becomes the attachment under the heading. Leave it out of the template text. `icon_emoji` is a top-level field, `:name:` or empty, and is not a placeholder.
-
-## Templates worth saving
-
-Leave **Default** as:
-
-```text
-{{text}}
-```
-
-Add one row per report.
-
-### Coverage Report
-
-Save this row. Title `Coverage Report`. Message:
-
-```text
-### Coverage {{coverage}}
-**Package**: {{package}}
-```
-
-The per-file lines are not placeholders. They are the file the job attaches.
-
-With coverage `84.2%`, package `server`, and this `coverage.txt`:
-
-```text
-server/notify.go:87.4%
-server/command.go:81.0%
-total: 84.2%
-```
-
-the job sends this body. `message` is the title. The file is `values.attachment_text`, not part of the heading.
+The body is a JSON object. `project` is required and must match the subscribed path.
 
 ```json
 {
   "project": "owner/repo",
-  "message": "Coverage Report",
-  "icon_emoji": ":bar_chart:",
+  "message": "Test Report",
+  "icon_emoji": ":white_check_mark:",
   "values": {
-    "coverage": "84.2%",
-    "package": "server",
-    "attachment_text": "server/notify.go:87.4%\nserver/command.go:81.0%\ntotal: 84.2%\n"
+    "passed": "42",
+    "failed": "0",
+    "ref": "main",
+    "job_name": "unit-test",
+    "attachment_text": "All checks passed."
   }
 }
 ```
 
-The channel post, from the GitLab bot, is the heading plus that attachment:
+| Field | Meaning |
+|---|---|
+| `project` | The GitLab path, `CI_PROJECT_PATH`. |
+| `message` | The title of a saved message. Leave it out to post the raw `text` and `attachments`. |
+| `text` | The body for `Default`, or the post text when `message` is omitted. |
+| `values` | One entry for each `{{key}}` in the saved message. |
+| `icon_emoji` | An emoji name like `:bar_chart:`. It is a top-level field, not a placeholder. |
+| `attachments` | Attachments posted as sent when `message` is omitted. |
 
-```text
-### Coverage 84.2%
-**Package**: server
-server/notify.go:87.4%
-server/command.go:81.0%
-total: 84.2%
-```
+## Example pipeline
 
-The pipeline writes the file in one job and posts it in the next. Do not put `-k` on this curl.
-
-A Maintainer publishes the variables with `/gitlab notify add`. With no extra word, they are limited to protected branches and tags and no hook is created. `all-branches` publishes them for every branch. `/gitlab webhook add group/proj PipelineEvents` creates the pipeline hook and does not publish the variables. Run `notify add` on a group and child projects inherit the variables. A group token posts to channels subscribed to the group. A channel subscribed to one child project needs `notify add` on that project. `MATTERMOST_URL` is the full plugin webhook URL. `MATTERMOST_NOTIFY_TOKEN` is a notify token for that path, not the Webhook Secret. Running `notify add` again replaces the token.
-
-```text
-/gitlab notify add group/proj
-/gitlab webhook add group/proj PipelineEvents
-/gitlab notify add top-level-group all-branches
-```
-
-Skip the job when the token is empty. An unprotected branch does not see a protected token.
-
-```yaml
-notify-coverage:
-  rules:
-    - if: $MATTERMOST_NOTIFY_TOKEN
-```
-
-```yaml
-cover:
-  image: golang:1.22
-  script:
-    - go test ./... -coverprofile=coverage.out
-    - go tool cover -func=coverage.out > coverage.txt
-  artifacts:
-    when: always
-    paths:
-      - coverage.txt
-
-notify-coverage:
-  needs:
-    - job: cover
-      artifacts: true
-  image: alpine:3.20
-  before_script:
-    - apk add --no-cache curl jq
-  script:
-    - |
-      COVERAGE="$(awk '/^total:/ {print $NF}' coverage.txt)"
-      MM_POST_DATA="$(jq -n \
-        --rawfile attachment_text coverage.txt \
-        --arg project "${CI_PROJECT_PATH}" \
-        --arg coverage "${COVERAGE}" \
-        --arg package "server" \
-        '{
-          project: $project,
-          message: "Coverage Report",
-          icon_emoji: ":bar_chart:",
-          values: {
-            coverage: $coverage,
-            package: $package,
-            attachment_text: $attachment_text
-          }
-        }')"
-      curl --fail --silent --show-error \
-        -X POST \
-        -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
-        -H "Content-Type: application/json" \
-        -d "${MM_POST_DATA}" \
-        "${MATTERMOST_URL}"
-```
-
-`needs` downloads `coverage.txt` before `notify-coverage` runs. `awk` takes the last field of the `total:` line, which `go tool cover -func` prints as a percent. `CI_PROJECT_PATH` is set by GitLab and must match the subscribed path.
-
-### Test Report
-
-A test job writes a summary file and publishes it as an artifact. The notify job reads that file.
-
-```text
-### Tests {{passed}} passed, {{failed}} failed
-**Ref**: {{ref}}
-**Job**: {{job_name}}
-```
+This pipeline runs tests, saves a report file, and posts a Test Report from a second job.
 
 ```yaml
 unit-test:
+  image: golang:1.22
   script:
-    - go test ./... | tee test-summary.txt
+    # Keep the job green so the notify job still runs and reports failures.
+    - go test ./... -json > test-output.json || true
+    - grep -E '"Action":"(pass|fail)"' test-output.json > test-summary.txt || true
   artifacts:
     when: always
-    paths:
-      - test-summary.txt
+    paths: [test-output.json, test-summary.txt]
 
 notify-tests:
   needs:
@@ -263,148 +182,69 @@ notify-tests:
   before_script:
     - apk add --no-cache curl jq
   script:
+    # These counts include package-level lines. Use your test runner's summary for exact numbers.
+    - PASSED="$(grep -c '"Action":"pass"' test-output.json || true)"
+    - FAILED="$(grep -c '"Action":"fail"' test-output.json || true)"
     - |
       MM_POST_DATA="$(jq -n \
         --rawfile attachment_text test-summary.txt \
-        --arg project "${CI_PROJECT_PATH}" \
-        --arg ref "${CI_COMMIT_REF_NAME}" \
-        --arg job_name "unit-test" \
-        --arg passed "$(awk '/^passed:/ {print $2}' test-summary.txt)" \
-        --arg failed "$(awk '/^failed:/ {print $2}' test-summary.txt)" \
-        '{
-          project: $project,
-          message: "Test Report",
-          icon_emoji: ":x:",
-          values: {
-            passed: $passed,
-            failed: $failed,
-            ref: $ref,
-            job_name: $job_name,
-            attachment_text: $attachment_text
-          }
-        }')"
-      curl --fail --silent --show-error \
-        -X POST \
-        -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
+        --arg project "$CI_PROJECT_PATH" \
+        --arg passed "$PASSED" \
+        --arg failed "$FAILED" \
+        --arg ref "$CI_COMMIT_REF_NAME" \
+        --arg job_name "$CI_JOB_NAME" \
+        '{project:$project, message:"Test Report", values:{passed:$passed, failed:$failed, ref:$ref, job_name:$job_name, attachment_text:$attachment_text}}')"
+      curl --fail --silent --show-error -X POST \
+        -H "X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN" \
         -H "Content-Type: application/json" \
-        -d "${MM_POST_DATA}" \
-        "${MATTERMOST_URL}"
+        -d "$MM_POST_DATA" \
+        "$MATTERMOST_URL"
 ```
 
-`needs` downloads `test-summary.txt` from `unit-test` before this script runs. `when: always` keeps the artifact after a failed test run, which is when the channel post is useful.
-
-### Image Digest
-
-A build job writes the image name and digest to a file. The notify job sends the short fields in the heading and the whole manifest as the attachment.
+The saved message this job uses:
 
 ```text
-### Image {{image}}
-**Digest**: {{digest}}
-**Pipeline**: {{pipeline_url}}
+Title: Test Report
+Message:
+### Tests {{passed}} passed, {{failed}} failed
+**Ref**: {{ref}}
+**Job**: {{job_name}}
 ```
 
-```bash
-MM_POST_DATA="$(jq -n \
-  --rawfile manifest image-digest.txt \
-  --arg project "${CI_PROJECT_PATH}" \
-  --arg image "${IMAGE_NAME}" \
-  --arg digest "${IMAGE_DIGEST}" \
-  --arg pipeline_url "${CI_PIPELINE_URL}" \
-  '{
-    project: $project,
-    message: "Image Digest",
-    icon_emoji: ":package:",
-    values: {
-      image: $image,
-      digest: $digest,
-      pipeline_url: $pipeline_url,
-      attachment_text: $manifest
-    }
-  }')"
-```
+![A Test Report post in a channel](images/gitlab-plugin/notify-channel-post.png)
 
-`CI_PIPELINE_URL` is set by GitLab. `IMAGE_NAME` and `IMAGE_DIGEST` are whatever the build job exported or wrote into `image-digest.txt`. Parsing a line out of the artifact with `awk` works the same way as the test summary.
+## Default post with no saved message
 
-## A post that uses no template
+Omit `message` when the job chooses the wording. No saved message is read, and the plugin posts `text` and `attachments` as sent. Use this for a one-off post. Use a saved message when many jobs should share one heading.
 
-Omit `message` when the job should decide the wording and the attachment color. No popup row is read, including Default. `color` may be `good`, `warning`, `danger`, or a hex color.
-
-```bash
-MM_POST_DATA="$(jq -n \
-  --rawfile log test-summary.txt \
-  --arg project "${CI_PROJECT_PATH}" \
-  '{
-    project: $project,
-    text: "### unit-test failed on main",
-    icon_emoji: ":red_circle:",
-    attachments: [{
-      color: "danger",
-      title: "test-summary.txt",
-      text: $log,
-      fields: [
-        {title: "Passed", value: "42", short: true},
-        {title: "Failed", value: "1", short: true}
-      ]
-    }]
-  }')"
-```
-
-Use a saved template when many jobs should share one heading. Use a raw body when one job owns the whole post.
-
-## What the HTTP status means
+## HTTP responses
 
 | Status | Body | Cause |
 |---|---|---|
 | 200 | `{"ok":true}` | Posted as the GitLab bot. |
-| 401 | `Not authorized` | `X-Gitlab-Token` matches neither the Webhook Secret nor a notify token for that project. An empty variable does this. A notify token with `X-Gitlab-Event` set does this too. |
-| 400 | `project is required` | `project` was empty. Build `MM_POST_DATA` after exporting `CI_PROJECT_PATH`. |
-| 400 | `no notify message named "..."` | That title is not saved on the subscription. Check `/gitlab subscriptions list`. |
-| 400 | `invalid notify body` | The body was empty or not the JSON object above. `jq` failing to open the artifact leaves `MM_POST_DATA` empty. |
-| 400 | `Unable to handle request` | The server build only accepts GitLab hook payloads. The notify body needs the plugin build that accepts `project` as a string and no `X-Gitlab-Event` header. |
+| 400 | `project is required` | `project` is empty. Export `CI_PROJECT_PATH` before building the body. |
+| 400 | `invalid notify body` | The body is empty or not a JSON object. A failing `jq` leaves `MM_POST_DATA` empty. |
+| 400 | `no notify message named "..."` | The title is not saved on the subscription. Check `/gitlab subscriptions list`. |
+| 401 | `Not authorized` | The token is missing or wrong, the variable is empty, or a notify token arrived with `X-Gitlab-Event`. |
+| 403 | `Notify posts are turned off` | Enable Notify Posts is off in the System Console. |
+| 403 | `Not authorized` | The project is outside the group the plugin is locked to. |
 | 404 | `no notify subscription for that project` | No channel is subscribed to that path with `notify`. |
-| 429 | `Too many requests` | That project already posted 40 notify bodies in the current minute. GitLab hook events are not part of this count. The next minute starts clean. |
+| 404 | `Not authorized` | The project is private and private repositories are off, or no subscriber can still see it. |
+| 413 | `Bad request body` | The body is over 256 KB. |
+| 429 | `Too many requests` | The project already sent 40 bodies in the current minute. |
 
-`--fail` hides the response body and prints `curl: (56)`. Drop `--fail` once while you are testing so the sentence above is visible.
+`--fail` hides the response body and prints only `curl: (22)`. Remove `--fail` once while you test, so the response text prints.
 
-## Trying the coverage report from a laptop
+## Troubleshooting
 
-`jq --rawfile` opens a path relative to the current directory. Create the file first, export the variables, then build `MM_POST_DATA`, then curl. The shell does not rebuild `MM_POST_DATA` when you export a variable later.
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| The job gets `401` with an empty variable | `notify add` never ran on this project, or the variable is scoped to a different branch. | Run `notify add` for the branch, or add `all-branches`. |
+| The job posts nothing and gets `404` | No channel subscribes to `notify` for that path. | Run `/gitlab subscriptions add owner/repo notify` in the channel. |
+| The post uses the wrong wording | The `message` title does not match the saved title. | Compare the title with `/gitlab subscriptions list`. Titles match exactly. |
+| `400 no notify message named` after a rename | The subscription still has the old title. | Open the editor with `/gitlab subscriptions message owner/repo notify` and save the new title. |
 
-`owner/repo` is the subscribed path (`CI_PROJECT_PATH`). A self-signed Mattermost certificate needs `curl -k` here. Leave `-k` out of the GitLab job.
+## Next steps
 
-```bash
-export CI_PROJECT_PATH='owner/repo'
-export COVERAGE='84.2%'
-export PACKAGE='server'
-export MATTERMOST_URL='https://<mattermost-host>/plugins/com.github.manland.mattermost-plugin-gitlab/webhook'
-export MATTERMOST_NOTIFY_TOKEN='<notify token from the project CI variable, or the Webhook Secret for a local curl>'
-
-printf '%s\n' 'server/notify.go:87.4%' 'server/command.go:81.0%' 'total: 84.2%' > coverage.txt
-
-MM_POST_DATA="$(jq -n \
-  --rawfile attachment_text coverage.txt \
-  --arg project "${CI_PROJECT_PATH}" \
-  --arg coverage "${COVERAGE}" \
-  --arg package "${PACKAGE}" \
-  '{
-    project: $project,
-    message: "Coverage Report",
-    icon_emoji: ":bar_chart:",
-    values: {
-      coverage: $coverage,
-      package: $package,
-      attachment_text: $attachment_text
-    }
-  }')"
-
-printf '%s\n' "${MM_POST_DATA}"
-
-curl -k -sS \
-  -X POST \
-  -H "X-Gitlab-Token: ${MATTERMOST_NOTIFY_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d "${MM_POST_DATA}" \
-  "${MATTERMOST_URL}"
-```
-
-`printf` of `MM_POST_DATA` is the body on the wire. A `200` body of `{"ok":true}` means the channel has the heading and the coverage file. The title `Coverage Report` has to be saved on the subscription first.
+- [Subscribe a channel to GitLab](subscriptions.md) to add the feature set this channel also needs.
+- [Admin guide](admin-guide.md) covers turning Enable Notify Posts on and the Reporter role rule.

@@ -11,7 +11,7 @@ A GitLab plugin for Mattermost. This plugin supports a two-way integration betwe
 
 Originally developed by [Romain Maneschi](https://github.com/manland). This project is a fork of the [mattermost-plugin-github](https://github.com/mattermost/mattermost-plugin-github). Thanks to all contributors of it.
 
-See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration.
+See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration. Self-hosted setup, user steps, and CI notify posts are also documented in [docs/](docs/README.md).
 
 ## Feature summary of GitLab to Mattermost notifications
 
@@ -53,7 +53,7 @@ This plugin contains both a server and web app portion. Read our documentation a
 
 ### Playwright e2e tests
 
-Setup and commands are documented in [e2e/playwright/README.md](e2e/playwright/README.md). From the repo root, `make e2e-env-up` starts Mattermost and GitLab, and `make e2e` runs the suite.
+Setup and commands are documented in [e2e/playwright/README.md](e2e/playwright/README.md). Run `make dist`, then `npm run server:up` from `e2e/playwright` to start Mattermost and GitLab, and `npm test` to run the suite.
   
 ## Help wanted!
 
