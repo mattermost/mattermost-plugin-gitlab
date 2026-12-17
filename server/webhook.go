@@ -651,6 +651,10 @@ func (p *Plugin) listHooks(ctx context.Context, info *gitlab.UserInfo, group, pr
 }
 
 func (p *Plugin) createHook(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
+	if err := p.isNamespaceAllowed(namespaceFromGroupAndProject(group, project)); err != nil {
+		return nil, err
+	}
+
 	// If project scope
 	if project != "" {
 		var gitProject *gitlabLib.Project
