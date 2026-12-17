@@ -608,6 +608,48 @@ func effectiveAccess(perms *gitlabLib.Permissions) gitlabLib.AccessLevelValue {
 	return level
 }
 
+// allEventsWebhookOptions is the hook the setup wizard creates: every event the plugin handles,
+// sent to this plugin with the webhook secret.
+func allEventsWebhookOptions(pluginURL, secret string) *gitlab.AddWebhookOptions {
+	return &gitlab.AddWebhookOptions{
+		URL:                      fmt.Sprintf("%s/webhook", pluginURL),
+		ConfidentialNoteEvents:   true,
+		PushEvents:               true,
+		IssuesEvents:             true,
+		ConfidentialIssuesEvents: true,
+		MergeRequestsEvents:      true,
+		TagPushEvents:            true,
+		NoteEvents:               true,
+		JobEvents:                true,
+		PipelineEvents:           true,
+		WikiPageEvents:           true,
+		DeploymentEvents:         true,
+		ReleaseEvents:            true,
+		EnableSSLVerification:    true,
+		Token:                    secret,
+	}
+}
+
+// listHooks returns the hooks of a project, or of a group when project is empty.
+func (p *Plugin) listHooks(ctx context.Context, info *gitlab.UserInfo, group, project string) ([]*gitlab.WebhookInfo, error) {
+	var webhookInfo []*gitlab.WebhookInfo
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		var resp []*gitlab.WebhookInfo
+		var err error
+		if project != "" {
+			resp, err = p.getGitlabClient().GetProjectHooks(ctx, info, token, group, project)
+		} else {
+			resp, err = p.getGitlabClient().GetGroupHooks(ctx, info, token, group)
+		}
+		if err != nil {
+			return err
+		}
+		webhookInfo = resp
+		return nil
+	})
+	return webhookInfo, err
+}
+
 func (p *Plugin) createHook(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
 	// If project scope
 	if project != "" {

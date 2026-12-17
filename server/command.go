@@ -604,47 +604,22 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			return err.Error()
 		}
 
-		if err := p.isNamespaceAllowed(namespaceFromGroupAndProject(group, project)); err != nil {
+		if err = p.isNamespaceAllowed(namespaceFromGroupAndProject(group, project)); err != nil {
 			return err.Error()
 		}
 
-		var webhookInfo []*gitlab.WebhookInfo
-		if project != "" {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetProjectHooks(ctx, info, token, group, project)
-				if err != nil {
-					return err
-				}
-				webhookInfo = resp
-				return nil
-			})
-			if err != nil {
-				if errors.Is(err, gitlab.ErrForbidden) {
-					return webhookPermissionMessage(group, project)
-				}
-				if errors.Is(err, gitlab.ErrNotFound) {
+		webhookInfo, err := p.listHooks(ctx, info, group, project)
+		if err != nil {
+			if errors.Is(err, gitlab.ErrForbidden) {
+				return webhookPermissionMessage(group, project)
+			}
+			if errors.Is(err, gitlab.ErrNotFound) {
+				if project != "" {
 					return projectNotFoundMessage + namespace
 				}
-				return err.Error()
+				return groupNotFoundMessage + group
 			}
-		} else {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetGroupHooks(ctx, info, token, group)
-				if err != nil {
-					return err
-				}
-				webhookInfo = resp
-				return nil
-			})
-			if err != nil {
-				if errors.Is(err, gitlab.ErrForbidden) {
-					return webhookPermissionMessage(group, project)
-				}
-				if errors.Is(err, gitlab.ErrNotFound) {
-					return groupNotFoundMessage + group
-				}
-				return err.Error()
-			}
+			return err.Error()
 		}
 		if len(webhookInfo) == 0 {
 			return fmt.Sprintf("No webhooks found in %s", namespace)
@@ -1305,26 +1280,7 @@ func (p *Plugin) pipelinesCommand(ctx context.Context, parameters []string, chan
 
 // pipelineRunCommand run a pipeline in a project
 func (p *Plugin) pipelineRunCommand(ctx context.Context, namespace, ref, channelID string, info *gitlab.UserInfo) string {
-	var pipelineInfo *gitlab.PipelineInfo
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// project against one GitLab host and trigger the pipeline on another.
-	gitlabClient := p.getGitlabClient()
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		groupName, projectName, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, true)
-		if err != nil {
-			return err
-		}
-		project, err := gitlabClient.GetProject(ctx, info, token, groupName, projectName)
-		if err != nil {
-			return err
-		}
-		projectID := fmt.Sprintf("%d", project.ID)
-		pipelineInfo, err = gitlabClient.TriggerProjectPipeline(info, token, projectID, ref)
-		if err != nil {
-			return errors.Wrapf(err, "failed to run pipeline for Project: :%s", projectName)
-		}
-		return nil
-	})
+	pipelineInfo, err := p.triggerPipeline(ctx, info, namespace, ref, true)
 	if err != nil {
 		return err.Error()
 	}
@@ -1360,6 +1316,31 @@ func (p *Plugin) pipelineRunCommand(ctx context.Context, namespace, ref, channel
 	}
 
 	return txt
+}
+
+// triggerPipeline runs a pipeline for ref in the project at namespace.
+func (p *Plugin) triggerPipeline(ctx context.Context, info *gitlab.UserInfo, namespace, ref string, allowPrivate bool) (*gitlab.PipelineInfo, error) {
+	var pipelineInfo *gitlab.PipelineInfo
+	// Pin one client for the whole operation so a concurrent instance change can't resolve the
+	// project against one GitLab host and trigger the pipeline on another.
+	gitlabClient := p.getGitlabClient()
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		groupName, projectName, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, allowPrivate)
+		if err != nil {
+			return err
+		}
+		project, err := gitlabClient.GetProject(ctx, info, token, groupName, projectName)
+		if err != nil {
+			return err
+		}
+		projectID := fmt.Sprintf("%d", project.ID)
+		pipelineInfo, err = gitlabClient.TriggerProjectPipeline(info, token, projectID, ref)
+		if err != nil {
+			return errors.Wrapf(err, "failed to run pipeline for Project: :%s", projectName)
+		}
+		return nil
+	})
+	return pipelineInfo, err
 }
 
 func (p *Plugin) isAuthorizedSysAdmin(userID string) (bool, error) {

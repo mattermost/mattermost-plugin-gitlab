@@ -686,23 +686,7 @@ func (fm *FlowManager) submitWebhook(f *flow.Flow, submitted map[string]any) (fl
 		return "", nil, nil, gitlab.PrettyError(err)
 	}
 
-	hookOptions := &gitlab.AddWebhookOptions{
-		URL:                      fmt.Sprintf("%s/webhook", getPluginURL(fm.client)),
-		ConfidentialNoteEvents:   true,
-		PushEvents:               true,
-		IssuesEvents:             true,
-		ConfidentialIssuesEvents: true,
-		MergeRequestsEvents:      true,
-		TagPushEvents:            true,
-		NoteEvents:               true,
-		JobEvents:                true,
-		PipelineEvents:           true,
-		WikiPageEvents:           true,
-		DeploymentEvents:         true,
-		ReleaseEvents:            true,
-		EnableSSLVerification:    true,
-		Token:                    config.WebhookSecret,
-	}
+	hookOptions := allEventsWebhookOptions(getPluginURL(fm.client), config.WebhookSecret)
 
 	var fullName string
 	var repoOrGroup string
