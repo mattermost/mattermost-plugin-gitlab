@@ -10,38 +10,51 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	internGitlab "github.com/xanzy/go-gitlab"
+	"golang.org/x/oauth2"
 
 	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
 )
+
+// callerResolver returns the GitLab identity an operation runs as. It is called after input
+// validation, so invalid input is reported before any connection problem.
+type callerResolver func(ctx context.Context) (*gitlab.UserInfo, *oauth2.Token, error)
 
 // ============================================================================
 // Issues
 // ============================================================================
 
 func (p *Plugin) handleGetIssue(ctx context.Context, _ *mcp.CallToolRequest, in GetIssueInput) (*mcp.CallToolResult, GetIssueOutput, error) {
-	if in.ProjectPath == "" {
-		return nil, GetIssueOutput{}, fmt.Errorf("project_path is required")
-	}
-	if in.IssueIID <= 0 {
-		return nil, GetIssueOutput{}, fmt.Errorf("issue_iid must be a positive integer")
-	}
-
-	info, token, err := p.resolveCaller(ctx)
+	issue, err := p.getIssue(ctx, p.resolveCaller, in)
 	if err != nil {
 		return nil, GetIssueOutput{}, err
+	}
+	return nil, GetIssueOutput{Issue: issueToSummary(issue)}, nil
+}
+
+func (p *Plugin) getIssue(ctx context.Context, resolve callerResolver, in GetIssueInput) (*internGitlab.Issue, error) {
+	if in.ProjectPath == "" {
+		return nil, fmt.Errorf("project_path is required")
+	}
+	if in.IssueIID <= 0 {
+		return nil, fmt.Errorf("issue_iid must be a positive integer")
+	}
+
+	info, token, err := resolve(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	owner, repo, err := splitProjectPath(in.ProjectPath)
 	if err != nil {
-		return nil, GetIssueOutput{}, err
+		return nil, err
 	}
 
 	issue, err := p.getGitlabClient().GetIssueByID(ctx, info, owner, repo, in.IssueIID, token)
 	if err != nil {
-		return nil, GetIssueOutput{}, fmt.Errorf("failed to get issue: %w", err)
+		return nil, fmt.Errorf("failed to get issue: %w", err)
 	}
 
-	return nil, GetIssueOutput{Issue: issueToSummary(issue.Issue)}, nil
+	return issue.Issue, nil
 }
 
 // handleListIssues returns either the caller's assigned issues or the results
@@ -67,21 +80,29 @@ func (p *Plugin) handleListIssues(ctx context.Context, _ *mcp.CallToolRequest, i
 }
 
 func (p *Plugin) handleCreateIssue(ctx context.Context, _ *mcp.CallToolRequest, in CreateIssueInput) (*mcp.CallToolResult, CreateIssueOutput, error) {
-	if in.ProjectPath == "" {
-		return nil, CreateIssueOutput{}, fmt.Errorf("project_path is required")
-	}
-	if in.Title == "" {
-		return nil, CreateIssueOutput{}, fmt.Errorf("title is required")
-	}
-
-	info, token, err := p.resolveCaller(ctx)
+	issue, err := p.createIssueFromInput(ctx, p.resolveCaller, in)
 	if err != nil {
 		return nil, CreateIssueOutput{}, err
+	}
+	return nil, CreateIssueOutput{Issue: issueToSummary(issue)}, nil
+}
+
+func (p *Plugin) createIssueFromInput(ctx context.Context, resolve callerResolver, in CreateIssueInput) (*internGitlab.Issue, error) {
+	if in.ProjectPath == "" {
+		return nil, fmt.Errorf("project_path is required")
+	}
+	if in.Title == "" {
+		return nil, fmt.Errorf("title is required")
+	}
+
+	info, token, err := resolve(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	owner, repo, err := splitProjectPath(in.ProjectPath)
 	if err != nil {
-		return nil, CreateIssueOutput{}, err
+		return nil, err
 	}
 
 	req := &gitlab.IssueRequest{
@@ -98,29 +119,37 @@ func (p *Plugin) handleCreateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 
 	project, err := gitlabClient.GetProject(ctx, info, token, owner, repo)
 	if err != nil {
-		return nil, CreateIssueOutput{}, fmt.Errorf("failed to resolve project %q: %w", in.ProjectPath, err)
+		return nil, fmt.Errorf("failed to resolve project %q: %w", in.ProjectPath, err)
 	}
 	req.ProjectID = project.ID
 
 	issue, err := gitlabClient.CreateIssue(ctx, info, req, token)
 	if err != nil {
-		return nil, CreateIssueOutput{}, fmt.Errorf("failed to create issue: %w", err)
+		return nil, fmt.Errorf("failed to create issue: %w", err)
 	}
 
-	return nil, CreateIssueOutput{Issue: issueToSummary(issue)}, nil
+	return issue, nil
 }
 
 func (p *Plugin) handleUpdateIssue(ctx context.Context, _ *mcp.CallToolRequest, in UpdateIssueInput) (*mcp.CallToolResult, UpdateIssueOutput, error) {
-	if in.ProjectPath == "" {
-		return nil, UpdateIssueOutput{}, fmt.Errorf("project_path is required")
-	}
-	if in.IssueIID <= 0 {
-		return nil, UpdateIssueOutput{}, fmt.Errorf("issue_iid must be a positive integer")
-	}
-
-	info, token, err := p.resolveCaller(ctx)
+	issue, err := p.updateIssue(ctx, p.resolveCaller, in)
 	if err != nil {
 		return nil, UpdateIssueOutput{}, err
+	}
+	return nil, UpdateIssueOutput{Issue: issueToSummary(issue)}, nil
+}
+
+func (p *Plugin) updateIssue(ctx context.Context, resolve callerResolver, in UpdateIssueInput) (*internGitlab.Issue, error) {
+	if in.ProjectPath == "" {
+		return nil, fmt.Errorf("project_path is required")
+	}
+	if in.IssueIID <= 0 {
+		return nil, fmt.Errorf("issue_iid must be a positive integer")
+	}
+
+	info, token, err := resolve(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	opts := &gitlab.UpdateIssueOptions{
@@ -139,10 +168,10 @@ func (p *Plugin) handleUpdateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 
 	issue, err := p.getGitlabClient().UpdateIssue(ctx, info, token, in.ProjectPath, in.IssueIID, opts)
 	if err != nil {
-		return nil, UpdateIssueOutput{}, fmt.Errorf("failed to update issue: %w", err)
+		return nil, fmt.Errorf("failed to update issue: %w", err)
 	}
 
-	return nil, UpdateIssueOutput{Issue: issueToSummary(issue)}, nil
+	return issue, nil
 }
 
 // ============================================================================
@@ -152,14 +181,22 @@ func (p *Plugin) handleUpdateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 // handleAddComment posts a note to an issue or merge request, routing on
 // target_type so a single tool covers both surfaces.
 func (p *Plugin) handleAddComment(ctx context.Context, _ *mcp.CallToolRequest, in AddCommentInput) (*mcp.CallToolResult, AddCommentOutput, error) {
+	out, err := p.addComment(ctx, p.resolveCaller, in)
+	if err != nil {
+		return nil, AddCommentOutput{}, err
+	}
+	return nil, out, nil
+}
+
+func (p *Plugin) addComment(ctx context.Context, resolve callerResolver, in AddCommentInput) (AddCommentOutput, error) {
 	if in.ProjectPath == "" {
-		return nil, AddCommentOutput{}, fmt.Errorf("project_path is required")
+		return AddCommentOutput{}, fmt.Errorf("project_path is required")
 	}
 	if in.TargetIID <= 0 {
-		return nil, AddCommentOutput{}, fmt.Errorf("target_iid must be a positive integer")
+		return AddCommentOutput{}, fmt.Errorf("target_iid must be a positive integer")
 	}
 	if in.Body == "" {
-		return nil, AddCommentOutput{}, fmt.Errorf("body is required")
+		return AddCommentOutput{}, fmt.Errorf("body is required")
 	}
 
 	var urlKind string
@@ -169,12 +206,12 @@ func (p *Plugin) handleAddComment(ctx context.Context, _ *mcp.CallToolRequest, i
 	case "merge_request":
 		urlKind = "merge_requests"
 	default:
-		return nil, AddCommentOutput{}, fmt.Errorf("target_type must be 'issue' or 'merge_request'")
+		return AddCommentOutput{}, fmt.Errorf("target_type must be 'issue' or 'merge_request'")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, token, err := resolve(ctx)
 	if err != nil {
-		return nil, AddCommentOutput{}, err
+		return AddCommentOutput{}, err
 	}
 
 	gitlabClient := p.getGitlabClient()
@@ -186,10 +223,10 @@ func (p *Plugin) handleAddComment(ctx context.Context, _ *mcp.CallToolRequest, i
 		note, err = gitlabClient.AddMergeRequestNote(ctx, info, token, in.ProjectPath, in.TargetIID, in.Body)
 	}
 	if err != nil {
-		return nil, AddCommentOutput{}, fmt.Errorf("failed to add comment: %w", err)
+		return AddCommentOutput{}, fmt.Errorf("failed to add comment: %w", err)
 	}
 
-	return nil, AddCommentOutput{
+	return AddCommentOutput{
 		NoteID: note.ID,
 		Body:   note.Body,
 		WebURL: noteWebURL(gitlabClient.GitlabURL(), in.ProjectPath, urlKind, in.TargetIID, note.ID),
@@ -201,29 +238,37 @@ func (p *Plugin) handleAddComment(ctx context.Context, _ *mcp.CallToolRequest, i
 // ============================================================================
 
 func (p *Plugin) handleGetMergeRequest(ctx context.Context, _ *mcp.CallToolRequest, in GetMergeRequestInput) (*mcp.CallToolResult, GetMergeRequestOutput, error) {
-	if in.ProjectPath == "" {
-		return nil, GetMergeRequestOutput{}, fmt.Errorf("project_path is required")
-	}
-	if in.MergeRequestID <= 0 {
-		return nil, GetMergeRequestOutput{}, fmt.Errorf("merge_request_iid must be a positive integer")
-	}
-
-	info, token, err := p.resolveCaller(ctx)
+	mr, err := p.getMergeRequest(ctx, p.resolveCaller, in)
 	if err != nil {
 		return nil, GetMergeRequestOutput{}, err
+	}
+	return nil, GetMergeRequestOutput{MergeRequest: mrToSummary(mr)}, nil
+}
+
+func (p *Plugin) getMergeRequest(ctx context.Context, resolve callerResolver, in GetMergeRequestInput) (*internGitlab.MergeRequest, error) {
+	if in.ProjectPath == "" {
+		return nil, fmt.Errorf("project_path is required")
+	}
+	if in.MergeRequestID <= 0 {
+		return nil, fmt.Errorf("merge_request_iid must be a positive integer")
+	}
+
+	info, token, err := resolve(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	owner, repo, err := splitProjectPath(in.ProjectPath)
 	if err != nil {
-		return nil, GetMergeRequestOutput{}, err
+		return nil, err
 	}
 
 	mr, err := p.getGitlabClient().GetMergeRequestByID(ctx, info, owner, repo, in.MergeRequestID, token)
 	if err != nil {
-		return nil, GetMergeRequestOutput{}, fmt.Errorf("failed to get merge request: %w", err)
+		return nil, fmt.Errorf("failed to get merge request: %w", err)
 	}
 
-	return nil, GetMergeRequestOutput{MergeRequest: mrToSummary(mr.MergeRequest)}, nil
+	return mr.MergeRequest, nil
 }
 
 // handleListMergeRequests returns the caller's assigned MRs (default), the MRs
