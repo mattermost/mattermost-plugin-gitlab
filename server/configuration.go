@@ -255,7 +255,9 @@ func (p *Plugin) OnConfigurationChange() error {
 	// data depends on whether a GitLab instance is configured.
 	p.refreshGitlabClient()
 
-	return p.registerCommand()
+	err := p.registerCommand()
+	p.registerEventBus()
+	return err
 }
 
 // refreshEffectiveInstance re-resolves everything that depends on the effective GitLab instance

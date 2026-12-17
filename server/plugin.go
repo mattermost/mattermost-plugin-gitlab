@@ -98,6 +98,8 @@ type Plugin struct {
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
+
+	bus eventBusState
 }
 
 // gitlabPermalinkRegex is used to parse gitlab permalinks in post messages.
@@ -157,10 +159,13 @@ func (p *Plugin) OnActivate() error {
 
 	p.startMCP()
 
+	p.activateEventBus()
+
 	return nil
 }
 
 func (p *Plugin) OnDeactivate() error {
+	p.deactivateEventBus()
 	p.stopMCP()
 	p.oauthBroker.Close()
 
