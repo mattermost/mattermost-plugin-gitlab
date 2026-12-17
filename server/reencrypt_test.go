@@ -607,7 +607,7 @@ func TestDisconnectGitlabAccount_FallbackWhenUserInfoMissing(t *testing.T) {
 	api.On("GetDirectChannel", testUserID, "bot-user-id").Return(&model.Channel{Id: "dm-ch"}, nil).Once()
 	api.On("CreatePost", mock.Anything).Return(&model.Post{}, nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	p.disconnectGitlabAccount(testUserID, disconnectReasonUser)
 
 	// The websocket disconnect event must still be published despite user info being missing.
 	api.AssertCalled(t, "PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything)
@@ -632,7 +632,7 @@ func TestDisconnectGitlabAccount_OnlyRemovesOwnedUsernameMapping(t *testing.T) {
 	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{}}, nil).Once()
 	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	p.disconnectGitlabAccount(testUserID, disconnectReasonUser)
 
 	api.AssertNotCalled(t, "KVSetWithOptions", testGitlabUsername+GitlabUsernameKey, mock.Anything, mock.Anything)
 	api.AssertExpectations(t)

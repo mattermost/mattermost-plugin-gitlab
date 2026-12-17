@@ -4,7 +4,15 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
+	"github.com/mattermost/mattermost/server/public/pluginapi/events"
+	gitlabLib "github.com/xanzy/go-gitlab"
 )
 
 const (
@@ -157,4 +165,266 @@ func eventBusEventDescriptors(config *configuration) []model.EventDescriptor {
 		})
 	}
 	return descriptors
+}
+
+const (
+	disconnectReasonUser        = "user"
+	disconnectReasonRevoked     = "revoked"
+	disconnectReasonDeactivated = "deactivated"
+	disconnectReasonForced      = "forced"
+)
+
+// emitEvent starts a new event chain. originUserID names the Mattermost user who caused the
+// event; the server refuses it unless an admin lets this plugin act on behalf of users, in
+// which case the event is emitted without it.
+func (p *Plugin) emitEvent(name string, payload events.Fields, originUserID string) {
+	var opts *model.EmitOptions
+	if originUserID != "" {
+		opts = &model.EmitOptions{OriginUserID: originUserID}
+	}
+	_, err := p.client.Events.EmitRoot(name, payload, opts)
+	if opts != nil && errors.Is(err, model.ErrActingUserNotAllowed) {
+		_, err = p.client.Events.EmitRoot(name, payload, nil)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, model.ErrEventRootRateLimited):
+		p.client.Log.Debug("Dropped event bus event: rate limited", "event", name)
+	case errors.Is(err, model.ErrEventBusDisabled), errors.Is(err, model.ErrEventNotRegistered), errors.Is(err, pluginapi.ErrEventBusUnsupported):
+		p.markEventBusUnavailable(err)
+	default:
+		p.client.Log.Debug("Failed to emit event bus event", "event", name, "error", err.Error())
+	}
+}
+
+// canEmitPrivate reports whether private or confidential content may be emitted: the setting
+// must be on and the events must be registered for trusted plugins only.
+func (p *Plugin) canEmitPrivate() bool {
+	return p.getConfiguration().EnablePrivateRepo && p.bus.privateRegistered.Load()
+}
+
+func (p *Plugin) emitUserConnected(userID, gitlabUsername string) {
+	if !p.eventBusReady() {
+		return
+	}
+	p.emitEvent(eventUserConnected, userEventPayload(userID, gitlabUsername), userID)
+}
+
+func (p *Plugin) emitUserDisconnected(userID, gitlabUsername, reason string) {
+	if !p.eventBusReady() {
+		return
+	}
+	payload := userEventPayload(userID, gitlabUsername)
+	payload["reason"] = events.Text(reason)
+	p.emitEvent(eventUserDisconnected, payload, userID)
+}
+
+func userEventPayload(userID, gitlabUsername string) events.Fields {
+	payload := events.Fields{}
+	setID(payload, "user_id", userID)
+	setText(payload, "gitlab_username", gitlabUsername)
+	return payload
+}
+
+func (p *Plugin) emitSubscriptionEvent(name, userID, channelID, fullPath, features string) {
+	if !p.eventBusReady() {
+		return
+	}
+	payload := events.Fields{}
+	setID(payload, "channel_id", channelID)
+	setText(payload, "project", fullPath)
+	setText(payload, "features", features)
+	setID(payload, "user_id", userID)
+	p.emitEvent(name, payload, userID)
+}
+
+// emitWebhookEvent emits the bus event for a GitLab webhook that passed the plugin's secret,
+// private repository and group lock checks. GitLab events have no Mattermost origin user.
+func (p *Plugin) emitWebhookEvent(event any, private bool) {
+	if !p.eventBusReady() {
+		return
+	}
+	name, payload, confidential := webhookEventPayload(event, private)
+	if name == "" || ((private || confidential) && !p.canEmitPrivate()) {
+		return
+	}
+	if actor := payload.Text("actor_gitlab_username"); actor != "" {
+		setID(payload, "actor_user_id", p.getGitlabToUserIDMapping(actor))
+	}
+	p.emitEvent(name, payload, "")
+}
+
+// webhookEventPayload maps a parsed GitLab webhook to an event name and payload. It returns an
+// empty name for webhooks that have no event.
+func webhookEventPayload(event any, private bool) (name string, payload events.Fields, confidential bool) {
+	payload = events.Fields{"private": events.Bool(private)}
+	setProject := func(path, webURL string) {
+		setText(payload, "project", path)
+		setText(payload, "project_url", webURL)
+	}
+
+	switch e := event.(type) {
+	case *gitlabLib.MergeEvent:
+		switch e.ObjectAttributes.Action {
+		case "open":
+			name = eventMergeRequestOpened
+		case "close":
+			name = eventMergeRequestClosed
+		case "reopen":
+			name = eventMergeRequestReopened
+		case "merge":
+			name = eventMergeRequestMerged
+		case "approved":
+			name = eventMergeRequestApproved
+		case "unapproved":
+			name = eventMergeRequestUnapproved
+		default:
+			return "", nil, false
+		}
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.ObjectAttributes.URL)
+		setEventUser(payload, e.User)
+		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
+		setText(payload, "title", e.ObjectAttributes.Title)
+		setText(payload, "source_branch", e.ObjectAttributes.SourceBranch)
+		setText(payload, "target_branch", e.ObjectAttributes.TargetBranch)
+
+	case *gitlabLib.IssueEvent:
+		switch e.ObjectAttributes.Action {
+		case "open":
+			name = eventIssueOpened
+		case "close":
+			name = eventIssueClosed
+		case "reopen":
+			name = eventIssueReopened
+		default:
+			return "", nil, false
+		}
+		confidential = e.ObjectAttributes.Confidential || e.EventType == "confidential_issue"
+		payload["confidential"] = events.Bool(confidential)
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.ObjectAttributes.URL)
+		setEventUser(payload, e.User)
+		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
+		setText(payload, "title", e.ObjectAttributes.Title)
+
+	case *gitlabLib.IssueCommentEvent:
+		name = eventIssueCommentCreated
+		confidential = e.Issue.Confidential || e.EventType == "confidential_note"
+		payload["confidential"] = events.Bool(confidential)
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.ObjectAttributes.URL)
+		if e.User != nil {
+			setText(payload, "actor_gitlab_username", e.User.Username)
+		}
+		payload["iid"] = events.Int(int64(e.Issue.IID))
+		setText(payload, "title", e.Issue.Title)
+		payload["note_id"] = events.Int(int64(e.ObjectAttributes.ID))
+
+	case *gitlabLib.MergeCommentEvent:
+		name = eventMergeRequestCommentCreated
+		confidential = e.EventType == "confidential_note"
+		payload["confidential"] = events.Bool(confidential)
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.ObjectAttributes.URL)
+		setEventUser(payload, e.User)
+		payload["iid"] = events.Int(int64(e.MergeRequest.IID))
+		setText(payload, "title", e.MergeRequest.Title)
+		payload["note_id"] = events.Int(int64(e.ObjectAttributes.ID))
+
+	case *gitlabLib.PushEvent:
+		if e.TotalCommitsCount == 0 {
+			return "", nil, false
+		}
+		name = eventPush
+		branch := strings.TrimPrefix(e.Ref, "refs/heads/")
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.Project.WebURL+"/-/commits/"+branch)
+		setText(payload, "actor_gitlab_username", e.UserUsername)
+		setText(payload, "ref", branch)
+		payload["commit_count"] = events.Int(int64(e.TotalCommitsCount))
+
+	case *gitlabLib.TagEvent:
+		name = eventTagDeleted
+		if len(e.Commits) > 0 {
+			name = eventTagCreated
+		}
+		tag := strings.TrimPrefix(e.Ref, "refs/tags/")
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.Project.WebURL+"/-/tags/"+tag)
+		setText(payload, "actor_gitlab_username", e.UserUsername)
+		setText(payload, "ref", tag)
+
+	case *gitlabLib.PipelineEvent:
+		switch e.ObjectAttributes.Status {
+		case "success":
+			name = eventPipelineSucceeded
+		case "failed":
+			name = eventPipelineFailed
+		default:
+			return "", nil, false
+		}
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", fmt.Sprintf("%s/-/pipelines/%d", e.Project.WebURL, e.ObjectAttributes.ID))
+		setEventUser(payload, e.User)
+		payload["pipeline_id"] = events.Int(int64(e.ObjectAttributes.ID))
+		setText(payload, "ref", e.ObjectAttributes.Ref)
+		setText(payload, "sha", e.ObjectAttributes.SHA)
+		setText(payload, "source", e.ObjectAttributes.Source)
+
+	case *gitlabLib.ReleaseEvent:
+		if e.Action != "create" {
+			return "", nil, false
+		}
+		name = eventReleaseCreated
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.URL)
+		setText(payload, "name", e.Name)
+		setText(payload, "tag", e.Tag)
+
+	case *gitlabLib.DeploymentEvent:
+		switch e.Status {
+		case "success":
+			name = eventDeploymentSucceeded
+		case "failed":
+			name = eventDeploymentFailed
+		default:
+			return "", nil, false
+		}
+		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setText(payload, "url", e.DeployableURL)
+		setEventUser(payload, e.User)
+		setText(payload, "environment", e.Environment)
+		setText(payload, "ref", e.Ref)
+		setText(payload, "short_sha", e.ShortSHA)
+
+	default:
+		return "", nil, false
+	}
+
+	return name, payload, confidential
+}
+
+func setEventUser(payload events.Fields, user *gitlabLib.EventUser) {
+	if user != nil {
+		setText(payload, "actor_gitlab_username", user.Username)
+	}
+}
+
+// setText sets a text value, cut to the event text limit, and leaves empty values out.
+func setText(payload events.Fields, key, value string) {
+	if value == "" {
+		return
+	}
+	if utf8.RuneCountInString(value) > model.EventTextMaxRunes {
+		value = string([]rune(value)[:model.EventTextMaxRunes])
+	}
+	payload[key] = events.Text(value)
+}
+
+// setID sets an ID value, leaving out anything that isn't a valid Mattermost ID.
+func setID(payload events.Fields, key, value string) {
+	if model.IsValidId(value) {
+		payload[key] = events.Text(value)
+	}
 }

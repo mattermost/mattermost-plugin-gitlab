@@ -453,7 +453,7 @@ func (p *Plugin) handleUnsubscribe(ctx context.Context, args *model.CommandArgs,
 }
 
 func (p *Plugin) handleDisconnect(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {
-	p.disconnectGitlabAccount(args.UserId)
+	p.disconnectGitlabAccount(args.UserId, disconnectReasonUser)
 	return p.getCommandResponse(args, "Disconnected your GitLab account.", true), nil
 }
 
@@ -824,6 +824,7 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 	}
 
 	p.sendChannelSubscriptionsUpdated(updatedSubscriptions, channelID)
+	p.emitSubscriptionEvent(eventSubscriptionDeleted, userInfo.UserID, channelID, normalizedPath, "")
 
 	baseURL := config.GitlabURL
 	if !strings.HasSuffix(baseURL, "/") {

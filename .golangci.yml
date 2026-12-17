@@ -29,6 +29,9 @@ linters:
       enable-all: true
       disable:
         - fieldalignment
+    misspell:
+      ignore-rules:
+        - noteable
     revive:
       rules:
         - name: exported

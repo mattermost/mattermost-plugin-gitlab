@@ -225,6 +225,8 @@ func (p *Plugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	p.emitWebhookEvent(event, repoPrivate)
+
 	if warnings != nil {
 		p.logWarnings(warnings)
 	}

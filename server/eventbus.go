@@ -50,6 +50,9 @@ type eventBusState struct {
 	activated   atomic.Bool
 	status      atomic.Int32
 	lastAttempt atomic.Int64
+	// privateRegistered is set when the events were last registered for trusted plugins only,
+	// which private and confidential content requires.
+	privateRegistered atomic.Bool
 }
 
 func (p *Plugin) eventBusStatus() eventBusStatus {
@@ -120,9 +123,15 @@ func (p *Plugin) registerEventBusLocked() {
 	}
 	p.bus.lastAttempt.Store(time.Now().UnixNano())
 
-	err := p.registerEventBusContributions(p.getConfiguration())
+	config := p.getConfiguration()
+	// Private content stays off while descriptors may still say any plugin can receive it.
+	if !config.EnablePrivateRepo {
+		p.bus.privateRegistered.Store(false)
+	}
+	err := p.registerEventBusContributions(config)
 	switch {
 	case err == nil:
+		p.bus.privateRegistered.Store(config.EnablePrivateRepo)
 		p.setEventBusStatus(eventBusRegistered, nil)
 	case errors.Is(err, pluginapi.ErrEventBusUnsupported):
 		p.setEventBusStatus(eventBusUnsupported, err)
