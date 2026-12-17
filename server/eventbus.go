@@ -152,7 +152,7 @@ func (p *Plugin) registerEventBusContributions(config *configuration) error {
 			return err
 		}
 	}
-	return nil
+	return p.registerEventBusActions(config)
 }
 
 // eventBusReady reports whether events can be emitted. While unavailable it retries the
