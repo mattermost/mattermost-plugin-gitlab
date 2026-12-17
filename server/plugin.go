@@ -127,8 +127,8 @@ func (p *Plugin) OnActivate() error {
 	if p.getConfiguration().UsePreregisteredApplication && p.chimeraURL == "" {
 		return errors.New("cannot use pre-registered application if Chimera URL is not set or empty. " +
 			"For now using pre-registered application is intended for Cloud instances only. " +
-			"If you are running on-prem disable the setting and use a custom application, otherwise set PluginSettings.ChimeraOAuthProxyURL " +
-			"or MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL environment variable")
+			"If you are running on-prem disable the setting and use a custom application, otherwise set the " +
+			"MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL environment variable")
 	}
 
 	p.initializeAPI()
@@ -761,15 +761,9 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 	)
 }
 
-// registerChimeraURL fetches the Chimera URL from server settings or env var and sets it in the plugin object.
+// registerChimeraURL reads the Chimera URL from the environment. The server no longer exposes
+// PluginSettings.ChimeraOAuthProxyURL to plugins.
 func (p *Plugin) registerChimeraURL() {
-	chimeraURLSetting := p.client.Configuration.GetConfig().PluginSettings.ChimeraOAuthProxyURL
-	if chimeraURLSetting != nil && *chimeraURLSetting != "" {
-		p.chimeraURL = *chimeraURLSetting
-		return
-	}
-	// Due to setting name change in v6 (ChimeraOAuthProxyUrl -> ChimeraOAuthProxyURL)
-	// fall back to env var to work with older servers.
 	p.chimeraURL = os.Getenv("MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL")
 }
 
