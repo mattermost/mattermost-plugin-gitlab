@@ -336,7 +336,7 @@ func (p *Plugin) connectUserToGitlab(c *Context, w http.ResponseWriter, r *http.
 		p.oauthBroker.UnsubscribeOAuthComplete(userID, ch)
 	}()
 
-	http.Redirect(w, r, url, http.StatusFound)
+	http.Redirect(w, r, url, http.StatusFound) //nolint:gosec // url is the configured GitLab OAuth URL
 }
 
 func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, r *http.Request) {

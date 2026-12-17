@@ -322,7 +322,7 @@ func (p *Plugin) handleListInstance(args *model.CommandArgs, parameters []string
 	builder.WriteString("| Instance Name | Instance URL |\n")
 	builder.WriteString("|--------------|--------------|\n")
 	for name, instanceConfiguration := range instanceDetailMap {
-		builder.WriteString(fmt.Sprintf("| %s | %s |\n", name, instanceConfiguration.GitlabURL))
+		fmt.Fprintf(&builder, "| %s | %s |\n", name, instanceConfiguration.GitlabURL)
 	}
 
 	return p.getCommandResponse(args, builder.String(), true), nil
@@ -855,7 +855,7 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 		baseURL += "/"
 	}
 
-	owner := strings.Split(normalizedPath, "/")[0]
+	owner, _, _ := strings.Cut(normalizedPath, "/")
 	remainingPath := strings.Split(normalizedPath, "/")[1:]
 
 	ctx, cancel := context.WithTimeout(context.Background(), webhookTimeout)

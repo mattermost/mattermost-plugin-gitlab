@@ -482,7 +482,7 @@ func (p *Plugin) storeGitlabUserInfo(info *gitlab.UserInfo) error {
 func (p *Plugin) storeGitlabUserToken(userID string, token *oauth2.Token) error {
 	config := p.getConfiguration()
 
-	jsonToken, err := json.Marshal(token)
+	jsonToken, err := json.Marshal(token) //nolint:gosec // encrypted before it is stored
 	if err != nil {
 		return err
 	}
