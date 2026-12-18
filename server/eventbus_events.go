@@ -13,6 +13,8 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/mattermost/mattermost/server/public/pluginapi/events"
 	gitlabLib "github.com/xanzy/go-gitlab"
+
+	"github.com/mattermost/mattermost-plugin-gitlab/server/webhook"
 )
 
 // Groups are the palette headings subscribers browse; event and action names stay unique per plugin.
@@ -98,10 +100,14 @@ func withFields(base []model.EventField, extra ...model.EventField) []model.Even
 func eventBusEventSpecs() []eventSpec {
 	webhookFields := []model.EventField{
 		textField("project", "Project", "Full project path, such as group/project."),
+		intField("project_id", "Project ID", ""),
+		textField("namespace", "Namespace", "Path of the group or user that owns the project."),
 		textField("project_url", "Project URL", ""),
+		textField("visibility", "Visibility", "public, internal or private."),
 		boolField("private", "Private project", "Whether the project is private."),
 		textField("url", "URL", "Link to the item in GitLab."),
 		textField("actor_gitlab_username", "Actor GitLab username", "GitLab user who caused the event."),
+		textField("actor_name", "Actor name", "Display name of the GitLab user who caused the event."),
 		idField("actor_user_id", "Actor user ID", "Mattermost user connected to the actor's GitLab account, when there is one."),
 	}
 	iid := intField("iid", "Number", "Number of the issue or merge request within the project.")
@@ -265,11 +271,12 @@ func (p *Plugin) emitSubscriptionEvent(name, userID, channelID, fullPath, featur
 
 // emitWebhookEvent emits the bus event for a GitLab webhook that passed the plugin's secret,
 // private repository and group lock checks. GitLab events have no Mattermost origin user.
-func (p *Plugin) emitWebhookEvent(event any, private bool) {
+// visibilityLevel is the project's numeric level, which most webhooks send instead of a name.
+func (p *Plugin) emitWebhookEvent(event any, private bool, visibilityLevel *int) {
 	if !p.eventBusReady() {
 		return
 	}
-	name, payload, confidential := webhookEventPayload(event, private)
+	name, payload, confidential := webhookEventPayload(event, private, visibilityLevel)
 	if name == "" || ((private || confidential) && !p.canEmitPrivate()) {
 		return
 	}
@@ -281,11 +288,17 @@ func (p *Plugin) emitWebhookEvent(event any, private bool) {
 
 // webhookEventPayload maps a parsed GitLab webhook to an event name and payload. It returns an
 // empty name for webhooks that have no event.
-func webhookEventPayload(event any, private bool) (name string, payload events.Fields, confidential bool) {
+func webhookEventPayload(event any, private bool, visibilityLevel *int) (name string, payload events.Fields, confidential bool) {
 	payload = events.Fields{"private": events.Bool(private)}
-	setProject := func(path, webURL string) {
+	setProject := func(id int, path, webURL string, visibility gitlabLib.VisibilityValue) {
 		setText(payload, "project", path)
+		if id > 0 {
+			payload["project_id"] = events.Int(int64(id))
+		}
+		namespace, _ := splitProjectPathParts(path)
+		setText(payload, "namespace", namespace)
 		setText(payload, "project_url", webURL)
+		setText(payload, "visibility", webhookVisibility(visibility, visibilityLevel, private))
 	}
 
 	switch e := event.(type) {
@@ -306,7 +319,7 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		default:
 			return "", nil, false
 		}
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
 		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
@@ -327,7 +340,7 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		}
 		confidential = e.ObjectAttributes.Confidential || e.EventType == "confidential_issue"
 		payload["confidential"] = events.Bool(confidential)
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
 		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
@@ -337,10 +350,11 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		name = eventIssueCommentCreated
 		confidential = e.Issue.Confidential || e.EventType == "confidential_note"
 		payload["confidential"] = events.Bool(confidential)
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.ProjectID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		if e.User != nil {
 			setText(payload, "actor_gitlab_username", e.User.Username)
+			setText(payload, "actor_name", e.User.Name)
 		}
 		payload["iid"] = events.Int(int64(e.Issue.IID))
 		setText(payload, "title", e.Issue.Title)
@@ -350,7 +364,7 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		name = eventMergeRequestCommentCreated
 		confidential = e.EventType == "confidential_note"
 		payload["confidential"] = events.Bool(confidential)
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
 		payload["iid"] = events.Int(int64(e.MergeRequest.IID))
@@ -363,9 +377,10 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		}
 		name = eventPush
 		branch := strings.TrimPrefix(e.Ref, "refs/heads/")
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.Project.WebURL+"/-/commits/"+branch)
 		setText(payload, "actor_gitlab_username", e.UserUsername)
+		setText(payload, "actor_name", e.UserName)
 		setText(payload, "ref", branch)
 		payload["commit_count"] = events.Int(int64(e.TotalCommitsCount))
 
@@ -375,9 +390,10 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 			name = eventTagCreated
 		}
 		tag := strings.TrimPrefix(e.Ref, "refs/tags/")
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.Project.WebURL+"/-/tags/"+tag)
 		setText(payload, "actor_gitlab_username", e.UserUsername)
+		setText(payload, "actor_name", e.UserName)
 		setText(payload, "ref", tag)
 
 	case *gitlabLib.PipelineEvent:
@@ -389,7 +405,7 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		default:
 			return "", nil, false
 		}
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", fmt.Sprintf("%s/-/pipelines/%d", e.Project.WebURL, e.ObjectAttributes.ID))
 		setEventUser(payload, e.User)
 		payload["pipeline_id"] = events.Int(int64(e.ObjectAttributes.ID))
@@ -402,7 +418,8 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 			return "", nil, false
 		}
 		name = eventReleaseCreated
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		visibilityLevel = &e.Project.VisibilityLevel
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, "")
 		setText(payload, "url", e.URL)
 		setText(payload, "name", e.Name)
 		setText(payload, "tag", e.Tag)
@@ -416,7 +433,8 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 		default:
 			return "", nil, false
 		}
-		setProject(e.Project.PathWithNamespace, e.Project.WebURL)
+		visibilityLevel = &e.Project.VisibilityLevel
+		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, "")
 		setText(payload, "url", e.DeployableURL)
 		setEventUser(payload, e.User)
 		setText(payload, "environment", e.Environment)
@@ -433,7 +451,26 @@ func webhookEventPayload(event any, private bool) (name string, payload events.F
 func setEventUser(payload events.Fields, user *gitlabLib.EventUser) {
 	if user != nil {
 		setText(payload, "actor_gitlab_username", user.Username)
+		setText(payload, "actor_name", user.Name)
 	}
+}
+
+// webhookVisibility names the project's visibility from the name GitLab sent, else its numeric
+// level, else the plugin's own private check.
+func webhookVisibility(value gitlabLib.VisibilityValue, level *int, private bool) string {
+	switch {
+	case value != "":
+		return string(value)
+	case level != nil && *level == webhook.PrivateVisibilityLevel:
+		return string(gitlabLib.PrivateVisibility)
+	case level != nil && *level == webhook.InternalVisibilityLevel:
+		return string(gitlabLib.InternalVisibility)
+	case level != nil && *level == webhook.PublicVisibilityLevel:
+		return string(gitlabLib.PublicVisibility)
+	case private:
+		return string(gitlabLib.PrivateVisibility)
+	}
+	return ""
 }
 
 // setText sets a text value, cut to the event text limit, and leaves empty values out.

@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	gitlabLib "github.com/xanzy/go-gitlab"
+
+	"github.com/mattermost/mattermost-plugin-gitlab/server/webhook"
 )
 
 func parseTestWebhook(t *testing.T, eventType gitlabLib.EventType, body string) any {
@@ -37,7 +39,10 @@ func eventSpecFields(t *testing.T, name string) []model.EventField {
 	return nil
 }
 
-const testProjectJSON = `"project": {"path_with_namespace": "group/project", "web_url": "https://gitlab.example.com/group/project"}`
+const testProjectJSON = `"project": {"id": 5, "path_with_namespace": "group/project", "web_url": "https://gitlab.example.com/group/project"}`
+
+// Release and deployment webhooks carry the project's numeric visibility level.
+const testLevelProjectJSON = `"project": {"id": 5, "path_with_namespace": "group/project", "web_url": "https://gitlab.example.com/group/project", "visibility_level": 20}`
 
 func TestWebhookEventPayload(t *testing.T) {
 	for _, tc := range []struct {
@@ -51,12 +56,13 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "merge request merged",
 			eventType: gitlabLib.EventTypeMergeRequest,
-			body: `{"object_kind": "merge_request", "user": {"username": "alice"}, ` + testProjectJSON + `,
+			body: `{"object_kind": "merge_request", "user": {"username": "alice", "name": "Alice Liddell"}, ` + testProjectJSON + `,
 				"object_attributes": {"action": "merge", "iid": 7, "title": "Add feature", "url": "https://gitlab.example.com/group/project/-/merge_requests/7", "source_branch": "feature", "target_branch": "main"}}`,
 			wantEvent: eventMergeRequestMerged,
 			want: events.Fields{
 				"iid": events.Int(7), "title": events.Text("Add feature"), "source_branch": events.Text("feature"), "target_branch": events.Text("main"),
 				"url": events.Text("https://gitlab.example.com/group/project/-/merge_requests/7"), "actor_gitlab_username": events.Text("alice"),
+				"actor_name": events.Text("Alice Liddell"),
 			},
 		},
 		{
@@ -83,11 +89,14 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "issue comment",
 			eventType: gitlabLib.EventTypeNote,
-			body: `{"object_kind": "note", "user": {"username": "carol"}, ` + testProjectJSON + `,
+			body: `{"object_kind": "note", "user": {"username": "carol", "name": "Carol"}, "project_id": 5, ` + testProjectJSON + `,
 				"object_attributes": {"id": 99, "noteable_type": "Issue", "url": "https://gitlab.example.com/group/project/-/issues/4#note_99"},
 				"issue": {"iid": 4, "title": "Bug"}}`,
 			wantEvent: eventIssueCommentCreated,
-			want:      events.Fields{"iid": events.Int(4), "note_id": events.Int(99), "actor_gitlab_username": events.Text("carol"), "confidential": events.Bool(false)},
+			want: events.Fields{
+				"iid": events.Int(4), "note_id": events.Int(99), "actor_gitlab_username": events.Text("carol"), "actor_name": events.Text("Carol"),
+				"confidential": events.Bool(false), "project_id": events.Int(5),
+			},
 		},
 		{
 			name:      "internal merge request note is confidential",
@@ -101,10 +110,10 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "push",
 			eventType: gitlabLib.EventTypePush,
-			body:      `{"object_kind": "push", "ref": "refs/heads/main", "user_username": "dave", "total_commits_count": 2, ` + testProjectJSON + `}`,
+			body:      `{"object_kind": "push", "ref": "refs/heads/main", "user_username": "dave", "user_name": "Dave", "total_commits_count": 2, ` + testProjectJSON + `}`,
 			wantEvent: eventPush,
 			want: events.Fields{
-				"ref": events.Text("main"), "commit_count": events.Int(2), "actor_gitlab_username": events.Text("dave"),
+				"ref": events.Text("main"), "commit_count": events.Int(2), "actor_gitlab_username": events.Text("dave"), "actor_name": events.Text("Dave"),
 				"url": events.Text("https://gitlab.example.com/group/project/-/commits/main"),
 			},
 		},
@@ -146,7 +155,7 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "release created",
 			eventType: gitlabLib.EventTypeRelease,
-			body:      `{"object_kind": "release", "action": "create", "name": "v1", "tag": "v1.0.0", "url": "https://gitlab.example.com/group/project/-/releases/v1.0.0", ` + testProjectJSON + `}`,
+			body:      `{"object_kind": "release", "action": "create", "name": "v1", "tag": "v1.0.0", "url": "https://gitlab.example.com/group/project/-/releases/v1.0.0", ` + testLevelProjectJSON + `}`,
 			wantEvent: eventReleaseCreated,
 			want:      events.Fields{"name": events.Text("v1"), "tag": events.Text("v1.0.0")},
 		},
@@ -154,7 +163,7 @@ func TestWebhookEventPayload(t *testing.T) {
 			name:      "deployment succeeded",
 			eventType: gitlabLib.EventTypeDeployment,
 			body: `{"object_kind": "deployment", "status": "success", "environment": "production", "ref": "main", "short_sha": "abc123",
-				"deployable_url": "https://gitlab.example.com/group/project/-/jobs/1", "user": {"username": "frank"}, ` + testProjectJSON + `}`,
+				"deployable_url": "https://gitlab.example.com/group/project/-/jobs/1", "user": {"username": "frank"}, ` + testLevelProjectJSON + `}`,
 			wantEvent: eventDeploymentSucceeded,
 			want:      events.Fields{"environment": events.Text("production"), "short_sha": events.Text("abc123"), "actor_gitlab_username": events.Text("frank")},
 		},
@@ -165,7 +174,7 @@ func TestWebhookEventPayload(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, payload, confidential := webhookEventPayload(parseTestWebhook(t, tc.eventType, tc.body), false)
+			name, payload, confidential := webhookEventPayload(parseTestWebhook(t, tc.eventType, tc.body), false, new(webhook.PublicVisibilityLevel))
 			require.Equal(t, tc.wantEvent, name)
 			if tc.wantEvent == "" {
 				return
@@ -174,6 +183,11 @@ func TestWebhookEventPayload(t *testing.T) {
 			assert.Equal(t, events.Text("group/project"), payload["project"])
 			assert.Equal(t, events.Text("https://gitlab.example.com/group/project"), payload["project_url"])
 			assert.Equal(t, events.Bool(false), payload["private"])
+			assert.Equal(t, events.Text("group"), payload["namespace"])
+			assert.Equal(t, events.Text("public"), payload["visibility"])
+			if tc.eventType != gitlabLib.EventTypeNote {
+				assert.Equal(t, events.Int(5), payload["project_id"])
+			}
 			for key, value := range tc.want {
 				assert.Equal(t, value, payload[key], key)
 			}
@@ -181,6 +195,35 @@ func TestWebhookEventPayload(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestWebhookVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   gitlabLib.VisibilityValue
+		level   *int
+		private bool
+		want    string
+	}{
+		{name: "name wins", value: gitlabLib.InternalVisibility, level: new(webhook.PrivateVisibilityLevel), want: "internal"},
+		{name: "private level", level: new(webhook.PrivateVisibilityLevel), want: "private"},
+		{name: "internal level", level: new(webhook.InternalVisibilityLevel), want: "internal"},
+		{name: "public level", level: new(webhook.PublicVisibilityLevel), want: "public"},
+		{name: "unknown level falls back to the private check", level: new(15), private: true, want: "private"},
+		{name: "nothing known", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, webhookVisibility(tc.value, tc.level, tc.private))
+		})
+	}
+}
+
+func TestReleaseAndDeploymentUseTheirOwnVisibilityLevel(t *testing.T) {
+	body := `{"object_kind": "release", "action": "create", "tag": "v1", "project": {"id": 5, "path_with_namespace": "group/project", "visibility_level": 10}}`
+
+	_, payload, _ := webhookEventPayload(parseTestWebhook(t, gitlabLib.EventTypeRelease, body), false, nil)
+
+	assert.Equal(t, events.Text("internal"), payload["visibility"])
 }
 
 func TestSetTextTruncatesToEventLimit(t *testing.T) {
@@ -208,7 +251,7 @@ func TestEmitWebhookEventSkipsEverythingWhenNotRegistered(t *testing.T) {
 		p, api := newEventBusTestPlugin(t, &configuration{})
 		p.bus.status.Store(int32(status))
 
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false, nil)
 
 		api.AssertNotCalled(t, "KVGet", mock.Anything)
 		api.AssertNotCalled(t, "EmitEvent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
@@ -223,7 +266,7 @@ func TestEmitWebhookEventAddsMattermostActor(t *testing.T) {
 		return payload["actor_user_id"].Text == userID && payload["actor_gitlab_username"].Text == "alice"
 	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
 
-	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false)
+	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false, nil)
 }
 
 func TestEmitWebhookEventLeavesOutUnmappedActor(t *testing.T) {
@@ -234,7 +277,7 @@ func TestEmitWebhookEventLeavesOutUnmappedActor(t *testing.T) {
 		return !ok
 	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
 
-	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false)
+	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false, nil)
 }
 
 func TestEmitWebhookEventPrivateContent(t *testing.T) {
@@ -243,8 +286,8 @@ func TestEmitWebhookEventPrivateContent(t *testing.T) {
 	t.Run("dropped while private repositories are off", func(t *testing.T) {
 		p, api := newRegisteredEventBusPlugin(t, &configuration{})
 
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), true)
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), true, nil)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false, nil)
 
 		api.AssertNotCalled(t, "EmitEvent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
@@ -253,7 +296,7 @@ func TestEmitWebhookEventPrivateContent(t *testing.T) {
 		p, api := newRegisteredEventBusPlugin(t, &configuration{EnablePrivateRepo: true})
 		p.bus.privateRegistered.Store(false)
 
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false, nil)
 
 		api.AssertNotCalled(t, "EmitEvent", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
@@ -268,8 +311,8 @@ func TestEmitWebhookEventPrivateContent(t *testing.T) {
 			return payload["confidential"].Bool
 		}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
 
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), true)
-		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), true, nil)
+		p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, confidentialIssue), false, nil)
 	})
 }
 
