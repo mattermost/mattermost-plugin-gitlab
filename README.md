@@ -53,7 +53,7 @@ This plugin contains both a server and web app portion. Read our documentation a
 
 ### Playwright e2e tests
 
-Setup and commands are documented in [e2e/playwright/README.md](e2e/playwright/README.md). Run `make dist`, then `npm run server:up` from `e2e/playwright` to start Mattermost and GitLab, and `npm test` to run the suite.
+Setup and commands are documented in [e2e/playwright/README.md](e2e/playwright/README.md). From the repo root, `make e2e-env-up` starts Mattermost and GitLab, and `make e2e` runs the suite.
   
 ## Help wanted!
 

@@ -48,13 +48,13 @@ Publish on a group to share one token across its projects. Projects and subgroup
 
 ### 3. Subscribe the channel and open the editor
 
-In the channel that should receive the posts:
+In the channel that should receive the posts, check `/gitlab subscriptions list` first and include every existing feature you want to keep (`subscriptions add` replaces the whole feature list):
 
 ```text
 /gitlab subscriptions add owner/repo notify
 ```
 
-Use the GitLab project path, the same value as `CI_PROJECT_PATH`. A path that does not exist on your GitLab instance fails with `Resource with such path is not found.`
+For a project token, use the GitLab project path (`CI_PROJECT_PATH`). If a child project inherits a group token, subscribe the channel to the **group** path instead — subscribing only to the child project's `CI_PROJECT_PATH` will not receive posts from a group token (the plugin returns `404` if no channel is subscribed to the group). A path that does not exist on your GitLab instance fails with `Resource with such path is not found.`
 
 The message editor opens when you have Reporter or higher on the project or group. Users with less access still subscribe, but the editor stays closed. A public project does not change that rule.
 
@@ -87,7 +87,7 @@ Confirm the saved titles with:
 |---|---|
 | Placeholders | `{{lowercase_name}}`. Letters, digits, and underscores. Any name works. |
 | Missing values | A placeholder the job does not send is replaced with an empty string. |
-| Attachment | `values.attachment_text` renders as an attachment under the heading. |
+| Attachment | `values.attachment_text` renders as an attachment under the heading, unless the request also includes explicit `attachments` (in which case `values.attachment_text` is ignored). |
 | Title match | Exact, including capitals. |
 | Default | `Default` posts `values.text`. The Default template is `{{text}}`. |
 | Limits | 10 messages per channel. Titles are unique, at most 80 characters. |
@@ -129,11 +129,11 @@ Follow these rules for the request:
 - Do not send `X-Gitlab-Event`. That header marks a GitLab hook payload, and the plugin rejects a notify token that arrives with it.
 - Do not send `Authorization: Bearer`. The plugin ignores bearer tokens.
 - Keep the body under 256 KB.
-- Post no more than 40 bodies per project each minute.
+- Post no more than 40 bodies per minute per project token, or 40 bodies per minute shared across all child projects using the same group token.
 
 ### Body
 
-The body is a JSON object. `project` is required and must match the subscribed path.
+The body is a JSON object. `project` is required: for a project token it matches the subscribed project path; for a group token it can be the child project path (`CI_PROJECT_PATH`) while the plugin routes the post to channels subscribed to the token's group.
 
 ```json
 {
@@ -167,14 +167,15 @@ This pipeline runs tests, saves a report file, and posts a Test Report from a se
 unit-test:
   image: golang:1.22
   script:
-    # Keep the job green so the notify job still runs and reports failures.
-    - go test ./... -json > test-output.json || true
+    - go test ./... -json > test-output.json
+  after_script:
     - grep -E '"Action":"(pass|fail)"' test-output.json > test-summary.txt || true
   artifacts:
     when: always
     paths: [test-output.json, test-summary.txt]
 
 notify-tests:
+  when: always
   needs:
     - job: unit-test
       artifacts: true
@@ -231,7 +232,7 @@ Omit `message` when the job chooses the wording. No saved message is read, and t
 | 404 | `no notify subscription for that project` | No channel is subscribed to that path with `notify`. |
 | 404 | `Not authorized` | The project is private and private repositories are off, or no subscriber can still see it. |
 | 413 | `Bad request body` | The body is over 256 KB. |
-| 429 | `Too many requests` | The project already sent 40 bodies in the current minute. |
+| 429 | `Too many requests` | The project token (or group token shared across child projects) already sent 40 bodies in the current minute. |
 
 `--fail` hides the response body and prints only `curl: (22)`. Remove `--fail` once while you test, so the response text prints.
 
@@ -240,7 +241,7 @@ Omit `message` when the job chooses the wording. No saved message is read, and t
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | The job gets `401` with an empty variable | `notify add` never ran on this project, or the variable is scoped to a different branch. | Run `notify add` for the branch, or add `all-branches`. |
-| The job posts nothing and gets `404` | No channel subscribes to `notify` for that path. | Run `/gitlab subscriptions add owner/repo notify` in the channel. |
+| The job posts nothing and gets `404` | No channel subscribes to `notify` for that path (or for the group path when using a group token). | Check `/gitlab subscriptions list`, then run `/gitlab subscriptions add owner/repo <existing-features>,notify` (or the group path for a group token) so existing features are kept. |
 | The post uses the wrong wording | The `message` title does not match the saved title. | Compare the title with `/gitlab subscriptions list`. Titles match exactly. |
 | `400 no notify message named` after a rename | The subscription still has the old title. | Open the editor with `/gitlab subscriptions message owner/repo notify` and save the new title. |
 

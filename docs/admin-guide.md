@@ -40,7 +40,7 @@ The wizard walks through these steps:
 3. Save the application and copy the **Application ID** and **Secret**.
 4. Enter the instance name, Application ID, and Secret in the wizard dialog.
 
-The Redirect URI must match your Mattermost **Site URL** exactly, including the scheme. A mismatch makes GitLab reject the connect request, so users never reach the Mattermost confirmation page.
+The Redirect URI must be your Mattermost **Site URL** plus `/plugins/com.github.manland.mattermost-plugin-gitlab/oauth/complete`, matching the scheme and host exactly. A mismatch makes GitLab reject the connect request, so users never reach the Mattermost confirmation page.
 
 ![Setup wizard step for the GitLab OAuth application](images/gitlab-plugin/admin-setup-oauth-wizard.png)
 
@@ -59,9 +59,9 @@ Open **System Console > Plugins > GitLab**. These settings apply to the whole se
 | Enable Private Repositories | off | Allows subscriptions and deliveries for private projects. Off refuses them. |
 | Enable Notify Posts | off | Turns on CI notify posts. See the [CI notify guide](ci-notify.md). |
 | Enable Child Pipelines Notification | on | Posts updates for child pipelines when a pipeline subscription exists in a channel. |
-| Enable Code Previews | Enable for public projects | Controls whether permalinks to GitLab files expand into a preview. Options: public projects only, public and private projects, or disabled. The second option can post confidential code into public channels. |
+| Enable Code Previews | Enable for public projects | Controls whether permalinks to GitLab files expand into a preview. Options: public projects only, public and private projects, or disabled. The second option can post confidential code into public channels. Only `gitlab.com` permalinks expand; self-managed GitLab URLs do not. |
 
-Treat the Webhook Secret and the Encryption Key as credentials. Changing the Encryption Key stops the server from decrypting stored user tokens, so users have to connect again.
+Treat the Webhook Secret and the Encryption Key as credentials. Changing the Encryption Key starts token re-encryption and keeps the previous key as a fallback, so users whose tokens migrate do not need to reconnect. Users only need to reconnect if migration fails for their token.
 
 ## 4. Choose the instance and check the connection
 
@@ -107,7 +107,7 @@ A user who lacks the Reporter role can still subscribe. The message editor opens
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `Resource with such path is not found.` | The path is misspelled, or the user cannot see the project in GitLab. | Check the path with `/gitlab subscriptions add owner/repo` as a user who can open it in GitLab. |
-| Connect fails with a redirect error in GitLab | The Redirect URI does not match the Mattermost Site URL. | Edit the OAuth application in GitLab so the Redirect URI matches exactly. |
+| Connect fails with a redirect error in GitLab | The Redirect URI does not match `<your-mattermost-url>/plugins/com.github.manland.mattermost-plugin-gitlab/oauth/complete`. | Edit the OAuth application in GitLab so the Redirect URI matches the full callback URL exactly. |
 | `Maintainer or Owner is required` | The user lacks the role on the project or group. | Ask a Maintainer or Owner to run the command. |
 | GitLab hook deliveries fail with "URL is blocked: Requests to the local network are not allowed" | GitLab blocks outbound requests to private addresses by default. | In GitLab, go to **Admin Area > Settings > Network > Outbound requests** and allow requests to the local network from webhooks and integrations. |
 | `Notify posts are turned off` | Enable Notify Posts is off. | Turn on the setting in the System Console. |

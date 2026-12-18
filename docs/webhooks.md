@@ -22,10 +22,10 @@ Webhooks do not publish CI notify variables. Use `/gitlab notify add` for that. 
 
 With no options, the hook listens for every event below and verifies the Mattermost certificate. The URL defaults to your plugin webhook URL, and the token defaults to the **Webhook Secret** from the System Console.
 
-To choose events, list them after the path:
+To choose events, list them after the path (include `SSLverification` so GitLab verifies the Mattermost certificate):
 
 ```text
-/gitlab webhook add owner/repo MergeRequestsEvents,PipelineEvents,PushEvents
+/gitlab webhook add owner/repo MergeRequestsEvents,PipelineEvents,PushEvents,SSLverification
 ```
 
 Each `webhook add` creates another hook. It does not change a hook that already exists, so check first:
@@ -73,10 +73,10 @@ The token must match what the plugin expects. Leave the default unless you have 
 GitLab group hooks need Owner on the group. Use the group path in the command:
 
 ```text
-/gitlab webhook add my-group PipelineEvents
+/gitlab webhook add my-group PipelineEvents,SSLverification
 ```
 
-A group hook covers the projects in that group. Projects still need their own subscriptions in the channel.
+A group hook covers projects in that group. A channel subscribed to `my-group` already receives events for projects directly in that group — do not also add a separate project subscription in the same channel or events will post twice. Add a separate subscription only for nested subgroups, or when a channel should follow one project instead of the whole group.
 
 ## Check and remove hooks
 
@@ -92,7 +92,7 @@ Remove a hook in GitLab under **Settings > Webhooks** for the project or group. 
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| The hook exists but no card appears | The channel has no subscription for that event's feature. | Run `/gitlab subscriptions add owner/repo <feature>`. |
+| The hook exists but no card appears | The channel has no subscription for that event's feature. | Check `/gitlab subscriptions list` first, then run `/gitlab subscriptions add owner/repo <existing-features>,<feature>` so you keep existing features (omitting `notify` clears saved messages and can revoke the last notify credential). |
 | GitLab's recent deliveries for the hook show a failed SSL check | GitLab does not trust your Mattermost certificate. | Install a certificate GitLab trusts. Use `*noSSL` only as a last resort. |
 | GitLab's recent deliveries show "URL is blocked: Requests to the local network are not allowed" | GitLab blocks outbound requests to private addresses. | Allow local network requests for webhooks in **Admin Area > Settings > Network > Outbound requests**. |
 | Duplicate posts | More than one hook sends the same event. | Run `/gitlab webhook list owner/repo` and delete the extra hooks in GitLab. |

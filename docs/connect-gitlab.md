@@ -18,7 +18,7 @@ Your administrator must have set up the plugin first. If `/gitlab connect` says 
 
 ![Ephemeral reply with the link to connect a GitLab account](images/gitlab-plugin/user-connect-link.png)
 
-If your server has more than one GitLab instance, add the instance name after the command: `/gitlab connect <instance name>`.
+`/gitlab connect` always connects to the server's default GitLab instance. If your server has more than one instance, a system admin must switch the default with `/gitlab instance set-default <instance name>`.
 
 ## Check the connection
 
