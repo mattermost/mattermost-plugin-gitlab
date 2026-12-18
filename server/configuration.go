@@ -36,6 +36,7 @@ type configuration struct {
 	WebhookSecret           string `json:"webhooksecret"`
 	EncryptionKey           string `json:"encryptionkey"`
 	GitlabGroup             string `json:"gitlabgroup"`
+	EnableLeftSidebar       bool   `json:"enableleftsidebar"`
 	EnablePrivateRepo       bool   `json:"enableprivaterepo"`
 	// EnableNotify is the opt-in for CI notify posts. It stays off so an upgrade
 	// does not start accepting those posts until an admin turns it on.
