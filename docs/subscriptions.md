@@ -11,7 +11,7 @@ A subscription only controls the channel side. A GitLab project or group also ne
 /gitlab subscriptions add my-group jobs,merges
 ```
 
-- `owner/repo` is a project. `owner` alone is a group, and the subscription covers projects directly in that group (for example `platform/repo`), not nested subgroups (`platform/subgroup/repo`). Subscribe to each subgroup or project you need.
+- `owner/repo` is a project. `owner` alone is a group. For GitLab webhook events, a group subscription covers projects directly in that group (for example `platform/repo`), not nested subgroups (`platform/subgroup/repo`), so subscribe to each subgroup or project you need. For CI notify posts, routing follows the token's scope instead: a project-scoped notify token posts only to subscriptions for that project (not its parent group), while a group-scoped token can post to the group subscription even from a nested project.
 - The features are a comma-separated list. With no list, the plugin uses `merges,issues,tag`.
 - The GitLab bot joins the channel so it can post.
 - The command replaces the whole feature list for that path. To keep a feature, include it again.
@@ -42,7 +42,7 @@ Changing the list drops anything you leave out. For example, `/gitlab subscripti
 | `notify` | A CI job posts its own saved message. See the [CI notify guide](ci-notify.md). |
 | `*` | Every feature above, including `notify` when **Enable Notify Posts** is on. |
 
-`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on. When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages. Direct messages and group messages cannot subscribe to `notify`.
+`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on and you have Reporter or higher access on the project or group (users with lower access can still save the subscription, but the editor does not open). When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages. Direct messages and group messages cannot subscribe to `notify`.
 
 Run `/gitlab subscriptions help` for the same list inside Mattermost. Add `notify` to see the CI post setup.
 

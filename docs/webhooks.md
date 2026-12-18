@@ -76,7 +76,7 @@ GitLab group hooks need Owner on the group. Use the group path in the command:
 /gitlab webhook add my-group PipelineEvents,SSLverification
 ```
 
-A group hook covers projects in that group. A channel subscribed to `my-group` already receives events for projects directly in that group — do not also add a separate project subscription in the same channel or events will post twice. Add a separate subscription only for nested subgroups, or when a channel should follow one project instead of the whole group.
+A group hook covers projects in that group. A channel subscribed to `my-group` already receives events for projects directly in that group. You can still add a project subscription in the same channel when a project needs different features (for example, `issues` on the group and `pipeline` on one project) or for nested subgroups. Overlapping subscriptions deduplicate identical messages per channel, though different saved templates can still produce separate posts.
 
 ## Check and remove hooks
 

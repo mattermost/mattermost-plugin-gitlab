@@ -20,6 +20,8 @@ Your administrator must have set up the plugin first. If `/gitlab connect` says 
 
 `/gitlab connect` always connects to the server's default GitLab instance. If your server has more than one instance, a system admin must switch the default with `/gitlab instance set-default <instance name>`.
 
+> **Warning:** Switching the default instance changes the shared GitLab client for every user on the server, while existing users keep their stored tokens from the previous instance—subsequent requests can send an old instance's token to the new host. Admins should coordinate the switch, and connected users must run `/gitlab disconnect` before running `/gitlab connect` again (otherwise `/gitlab connect` reports that you are already connected).
+
 ## Check the connection
 
 Run this command to see which GitLab account the plugin uses for you:
