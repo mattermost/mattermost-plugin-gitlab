@@ -135,10 +135,16 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "push",
 			eventType: gitlabLib.EventTypePush,
-			body:      `{"object_kind": "push", "ref": "refs/heads/main", "user_username": "dave", "user_name": "Dave", "total_commits_count": 2, ` + testProjectJSON + `}`,
+			body: `{"object_kind": "push", "ref": "refs/heads/main", "user_username": "dave", "user_name": "Dave", "total_commits_count": 2,
+				"before": "aaa111", "after": "bbb222", "commits": [
+					{"id": "bbb222", "title": "Second", "url": "https://gitlab.example.com/group/project/-/commit/bbb222", "author": {"name": "Dave"}},
+					{"id": "abc000", "title": "First", "author": {"name": "Eve"}}
+				], ` + testProjectJSON + `}`,
 			wantEvent: eventPush,
 			want: events.Fields{
 				"ref": events.Text("main"), "commit_count": events.Int(2), "actor_gitlab_username": events.Text("dave"), "actor_name": events.Text("Dave"),
+				"before": events.Text("aaa111"), "after": events.Text("bbb222"), "last_commit_title": events.Text("Second"),
+				"last_commit_url": events.Text("https://gitlab.example.com/group/project/-/commit/bbb222"), "last_commit_author": events.Text("Dave"),
 				"url": events.Text("https://gitlab.example.com/group/project/-/commits/main"),
 			},
 		},
@@ -150,16 +156,21 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "tag created",
 			eventType: gitlabLib.EventTypeTagPush,
-			body:      `{"object_kind": "tag_push", "ref": "refs/tags/v1.0.0", "commits": [{"id": "abc"}], ` + testProjectJSON + `}`,
+			body: `{"object_kind": "tag_push", "ref": "refs/tags/v1.0.0", "before": "0000000000000000000000000000000000000000",
+				"after": "82b3d5ae", "checkout_sha": "da1560886", "message": "Release 1.0", ` + testProjectJSON + `}`,
 			wantEvent: eventTagCreated,
-			want:      events.Fields{"ref": events.Text("v1.0.0"), "url": events.Text("https://gitlab.example.com/group/project/-/tags/v1.0.0")},
+			want: events.Fields{
+				"ref": events.Text("v1.0.0"), "url": events.Text("https://gitlab.example.com/group/project/-/tags/v1.0.0"),
+				"sha": events.Text("da1560886"), "message": events.Text("Release 1.0"),
+			},
 		},
 		{
 			name:      "tag deleted",
 			eventType: gitlabLib.EventTypeTagPush,
-			body:      `{"object_kind": "tag_push", "ref": "refs/tags/v1.0.0", ` + testProjectJSON + `}`,
+			body: `{"object_kind": "tag_push", "ref": "refs/tags/v1.0.0", "before": "82b3d5ae",
+				"after": "0000000000000000000000000000000000000000", ` + testProjectJSON + `}`,
 			wantEvent: eventTagDeleted,
-			want:      events.Fields{"ref": events.Text("v1.0.0")},
+			want:      events.Fields{"ref": events.Text("v1.0.0"), "sha": events.Text("82b3d5ae")},
 		},
 		{
 			name:      "pipeline failed",
@@ -230,6 +241,16 @@ func TestDiffCommentOnRemovedLineUsesOldPosition(t *testing.T) {
 
 	assert.Equal(t, events.Text("removed.go"), payload["file_path"])
 	assert.Equal(t, events.Int(7), payload["line"])
+}
+
+func TestTagWithoutShasFallsBackToCommits(t *testing.T) {
+	created := `{"object_kind": "tag_push", "ref": "refs/tags/v1", "commits": [{"id": "abc"}], ` + testProjectJSON + `}`
+	deleted := `{"object_kind": "tag_push", "ref": "refs/tags/v1", ` + testProjectJSON + `}`
+
+	name, _, _ := webhookEventPayload(parseTestWebhook(t, gitlabLib.EventTypeTagPush, created), false, nil)
+	assert.Equal(t, eventTagCreated, name)
+	name, _, _ = webhookEventPayload(parseTestWebhook(t, gitlabLib.EventTypeTagPush, deleted), false, nil)
+	assert.Equal(t, eventTagDeleted, name)
 }
 
 func TestJoinWithinLimit(t *testing.T) {

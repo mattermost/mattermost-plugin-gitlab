@@ -171,7 +171,18 @@ func eventBusEventSpecs() []eventSpec {
 	)
 	issueCommentFields = withFields(issueCommentFields, noteFields...)
 	refField := textField("ref", "Ref", "Branch or tag name.")
-	tagFields := withFields(webhookFields, refField)
+	pushFields := withFields(webhookFields, refField,
+		intField("commit_count", "Commit count", ""),
+		textField("before", "Before", "Commit SHA the branch pointed to before the push."),
+		textField("after", "After", "Commit SHA the branch points to after the push."),
+		textField("last_commit_title", "Last commit title", ""),
+		textField("last_commit_url", "Last commit URL", ""),
+		textField("last_commit_author", "Last commit author", "Name of the last commit's author."),
+	)
+	tagFields := withFields(webhookFields, refField,
+		textField("sha", "Commit SHA", "Commit the tag points to, or pointed to before it was deleted."),
+		textField("message", "Message", "Start of an annotated tag's message."),
+	)
 	pipelineFields := withFields(webhookFields,
 		intField("pipeline_id", "Pipeline ID", ""),
 		refField,
@@ -206,7 +217,7 @@ func eventBusEventSpecs() []eventSpec {
 		{eventIssueReopened, groupIssues, "Issue reopened", "A closed issue was reopened.", issueFields},
 		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", issueCommentFields},
 		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", mergeRequestCommentFields},
-		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", withFields(webhookFields, refField, intField("commit_count", "Commit count", ""))},
+		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", pushFields},
 		{eventTagCreated, groupRepository, "Tag created", "A tag was pushed.", tagFields},
 		{eventTagDeleted, groupRepository, "Tag deleted", "A tag was deleted.", tagFields},
 		{eventPipelineSucceeded, groupCICD, "Pipeline succeeded", "A pipeline finished successfully.", pipelineFields},
@@ -446,11 +457,30 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setText(payload, "actor_name", e.UserName)
 		setText(payload, "ref", branch)
 		payload["commit_count"] = events.Int(int64(e.TotalCommitsCount))
+		setText(payload, "before", e.Before)
+		setText(payload, "after", e.After)
+		if len(e.Commits) > 0 {
+			last := e.Commits[len(e.Commits)-1]
+			for _, commit := range e.Commits {
+				if commit != nil && commit.ID == e.After {
+					last = commit
+				}
+			}
+			if last != nil {
+				setText(payload, "last_commit_title", last.Title)
+				setText(payload, "last_commit_url", last.URL)
+				setText(payload, "last_commit_author", last.Author.Name)
+			}
+		}
 
 	case *gitlabLib.TagEvent:
-		name = eventTagDeleted
-		if len(e.Commits) > 0 {
-			name = eventTagCreated
+		name = eventTagCreated
+		sha := e.CheckoutSHA
+		if sha == "" {
+			sha = e.After
+		}
+		if isZeroSHA(e.After) || (e.After == "" && len(e.Commits) == 0) {
+			name, sha = eventTagDeleted, e.Before
 		}
 		tag := strings.TrimPrefix(e.Ref, "refs/tags/")
 		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
@@ -458,6 +488,8 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setText(payload, "actor_gitlab_username", e.UserUsername)
 		setText(payload, "actor_name", e.UserName)
 		setText(payload, "ref", tag)
+		setText(payload, "sha", sha)
+		setText(payload, "message", e.Message)
 
 	case *gitlabLib.PipelineEvent:
 		switch e.ObjectAttributes.Status {
@@ -589,6 +621,11 @@ func labelTitles(labels []*gitlabLib.EventLabel) []string {
 		}
 	}
 	return titles
+}
+
+// isZeroSHA reports the all-zero SHA GitLab sends for the missing side of a created or deleted ref.
+func isZeroSHA(sha string) bool {
+	return sha != "" && strings.Trim(sha, "0") == ""
 }
 
 func setEventUser(payload events.Fields, user *gitlabLib.EventUser) {
