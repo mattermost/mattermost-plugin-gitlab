@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -219,14 +220,145 @@ func splitList(value string) []string {
 	return out
 }
 
-func eventUsernames(users []*internGitlab.BasicUser) string {
-	names := make([]string, 0, len(users))
-	for _, u := range users {
-		if u != nil {
-			names = append(names, u.Username)
-		}
+// setResultText caps text at the action limit; descriptions use textarea results instead.
+func setResultText(out actions.Fields, key, value string) {
+	if value == "" {
+		return
 	}
-	return strings.Join(names, ",")
+	if utf8.RuneCountInString(value) > model.ActionTextMaxRunes {
+		value = string([]rune(value)[:model.ActionTextMaxRunes])
+	}
+	out[key] = actions.Text(value)
+}
+
+func setResultList(out actions.Fields, key string, items []string) {
+	setResultText(out, key, joinWithinLimit(items, model.ActionTextMaxRunes))
+}
+
+func setResultTime(out actions.Fields, key string, value *time.Time) {
+	if value != nil {
+		out[key] = actions.Text(value.UTC().Format(time.RFC3339))
+	}
+}
+
+func resultField(key, label string, fieldType model.EventValueType, description string) model.EventField {
+	return model.EventField{Key: key, Label: label, Type: fieldType, Description: description}
+}
+
+func issueResultFields() []model.EventField {
+	return []model.EventField{
+		resultField("iid", "Number", model.EventTypeInt, ""),
+		resultField("title", "Title", model.EventTypeText, ""),
+		resultField("state", "State", model.EventTypeText, "opened or closed."),
+		resultField("description", "Description", model.EventTypeTextarea, ""),
+		resultField("labels", "Labels", model.EventTypeText, "Comma-separated label names."),
+		resultField("assignees", "Assignees", model.EventTypeText, "Comma-separated GitLab usernames."),
+		resultField("author", "Author", model.EventTypeText, "GitLab username of the author."),
+		resultField("milestone", "Milestone", model.EventTypeText, ""),
+		resultField("confidential", "Confidential", model.EventTypeBool, ""),
+		resultField("due_date", "Due date", model.EventTypeText, "YYYY-MM-DD."),
+		resultField("weight", "Weight", model.EventTypeInt, ""),
+		resultField("user_notes_count", "Comments", model.EventTypeInt, ""),
+		resultField("created_at", "Created at", model.EventTypeText, "RFC 3339 time."),
+		resultField("updated_at", "Updated at", model.EventTypeText, "RFC 3339 time."),
+		resultField("closed_at", "Closed at", model.EventTypeText, "RFC 3339 time."),
+		resultField("url", "URL", model.EventTypeText, ""),
+	}
+}
+
+func issueResults(issue *internGitlab.Issue) actions.Fields {
+	summary := issueToSummary(issue)
+	out := actions.Fields{
+		"iid":              actions.Int(int64(issue.IID)),
+		"description":      actions.Textarea(issue.Description),
+		"confidential":     actions.Bool(issue.Confidential),
+		"weight":           actions.Int(int64(issue.Weight)),
+		"user_notes_count": actions.Int(int64(issue.UserNotesCount)),
+	}
+	setResultText(out, "title", issue.Title)
+	setResultText(out, "state", issue.State)
+	setResultList(out, "labels", issue.Labels)
+	setResultList(out, "assignees", summary.Assignees)
+	if issue.Author != nil {
+		setResultText(out, "author", issue.Author.Username)
+	}
+	setResultText(out, "milestone", summary.Milestone)
+	if issue.DueDate != nil {
+		setResultText(out, "due_date", issue.DueDate.String())
+	}
+	setResultTime(out, "created_at", issue.CreatedAt)
+	setResultTime(out, "updated_at", issue.UpdatedAt)
+	setResultTime(out, "closed_at", issue.ClosedAt)
+	setResultText(out, "url", issue.WebURL)
+	return out
+}
+
+func mergeRequestResultFields() []model.EventField {
+	return []model.EventField{
+		resultField("iid", "Number", model.EventTypeInt, ""),
+		resultField("title", "Title", model.EventTypeText, ""),
+		resultField("state", "State", model.EventTypeText, "opened, closed, merged or locked."),
+		resultField("description", "Description", model.EventTypeTextarea, ""),
+		resultField("draft", "Draft", model.EventTypeBool, ""),
+		resultField("source_branch", "Source branch", model.EventTypeText, ""),
+		resultField("target_branch", "Target branch", model.EventTypeText, ""),
+		resultField("author", "Author", model.EventTypeText, "GitLab username of the author."),
+		resultField("assignees", "Assignees", model.EventTypeText, "Comma-separated GitLab usernames."),
+		resultField("reviewers", "Reviewers", model.EventTypeText, "Comma-separated GitLab usernames."),
+		resultField("labels", "Labels", model.EventTypeText, "Comma-separated label names."),
+		resultField("milestone", "Milestone", model.EventTypeText, ""),
+		resultField("merge_status", "Merge status", model.EventTypeText, "GitLab's detailed merge status, such as mergeable."),
+		resultField("has_conflicts", "Has conflicts", model.EventTypeBool, ""),
+		resultField("blocking_discussions_resolved", "Blocking threads resolved", model.EventTypeBool, ""),
+		resultField("head_pipeline_status", "Pipeline status", model.EventTypeText, "Status of the latest pipeline."),
+		resultField("sha", "Head commit SHA", model.EventTypeText, ""),
+		resultField("merge_commit_sha", "Merge commit SHA", model.EventTypeText, ""),
+		resultField("merged_by", "Merged by", model.EventTypeText, "GitLab username."),
+		resultField("changes_count", "Changed files", model.EventTypeText, "Number of changed files; GitLab reports large counts as 1000+."),
+		resultField("user_notes_count", "Comments", model.EventTypeInt, ""),
+		resultField("created_at", "Created at", model.EventTypeText, "RFC 3339 time."),
+		resultField("updated_at", "Updated at", model.EventTypeText, "RFC 3339 time."),
+		resultField("merged_at", "Merged at", model.EventTypeText, "RFC 3339 time."),
+		resultField("closed_at", "Closed at", model.EventTypeText, "RFC 3339 time."),
+		resultField("url", "URL", model.EventTypeText, ""),
+	}
+}
+
+func mergeRequestResults(mr *internGitlab.MergeRequest) actions.Fields {
+	summary := mrToSummary(mr)
+	out := actions.Fields{
+		"iid":                           actions.Int(int64(mr.IID)),
+		"description":                   actions.Textarea(mr.Description),
+		"draft":                         actions.Bool(mr.Draft),
+		"has_conflicts":                 actions.Bool(mr.HasConflicts),
+		"blocking_discussions_resolved": actions.Bool(mr.BlockingDiscussionsResolved),
+		"user_notes_count":              actions.Int(int64(mr.UserNotesCount)),
+	}
+	setResultText(out, "title", mr.Title)
+	setResultText(out, "state", mr.State)
+	setResultText(out, "source_branch", mr.SourceBranch)
+	setResultText(out, "target_branch", mr.TargetBranch)
+	setResultText(out, "author", summary.Author)
+	setResultList(out, "assignees", summary.Assignees)
+	setResultList(out, "reviewers", summary.Reviewers)
+	setResultList(out, "labels", mr.Labels)
+	setResultText(out, "milestone", summary.Milestone)
+	setResultText(out, "merge_status", mr.DetailedMergeStatus)
+	if mr.HeadPipeline != nil {
+		setResultText(out, "head_pipeline_status", mr.HeadPipeline.Status)
+	}
+	setResultText(out, "sha", mr.SHA)
+	setResultText(out, "merge_commit_sha", mr.MergeCommitSHA)
+	if mr.MergedBy != nil {
+		setResultText(out, "merged_by", mr.MergedBy.Username)
+	}
+	setResultText(out, "changes_count", mr.ChangesCount)
+	setResultTime(out, "created_at", mr.CreatedAt)
+	setResultTime(out, "updated_at", mr.UpdatedAt)
+	setResultTime(out, "merged_at", mr.MergedAt)
+	setResultTime(out, "closed_at", mr.ClosedAt)
+	setResultText(out, "url", mr.WebURL)
+	return out
 }
 
 // eventBusActionSpecs is built in a function: a package-level table would create an
@@ -236,29 +368,22 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 	iidField := model.EventField{Key: "iid", Label: "Number", Type: model.EventTypeInt}
 	urlResult := model.EventField{Key: "url", Label: "URL", Type: model.EventTypeText}
 	commentBodyField := model.EventField{Key: "body", Label: "Comment", Type: model.EventTypeTextarea}
-	commentResults := []model.EventField{{Key: "note_id", Label: "Comment ID", Type: model.EventTypeInt}, urlResult}
+	commentResults := []model.EventField{
+		{Key: "note_id", Label: "Comment ID", Type: model.EventTypeInt},
+		{Key: "body", Label: "Comment", Type: model.EventTypeTextarea, Description: "The comment as GitLab saved it."},
+		urlResult,
+	}
 	namespaceField := model.EventField{Key: "namespace", Label: "Project or group", Type: model.EventTypeText, Description: "Full path of the project or group."}
 
 	return []actionSpec{
 		{
 			descriptor: model.ActionDescriptor{
-				Type:        actionGetIssue,
-				Group:       groupIssues,
-				Label:       "Get issue",
-				Description: "Fetch a GitLab issue, including its description.",
-				Fields:      []model.EventField{projectField, iidField},
-				Results: []model.EventField{
-					iidField,
-					{Key: "title", Label: "Title", Type: model.EventTypeText},
-					{Key: "state", Label: "State", Type: model.EventTypeText},
-					{Key: "description", Label: "Description", Type: model.EventTypeTextarea},
-					{Key: "labels", Label: "Labels", Type: model.EventTypeText},
-					{Key: "assignees", Label: "Assignees", Type: model.EventTypeText},
-					{Key: "author", Label: "Author", Type: model.EventTypeText},
-					{Key: "milestone", Label: "Milestone", Type: model.EventTypeText},
-					{Key: "confidential", Label: "Confidential", Type: model.EventTypeBool},
-					urlResult,
-				},
+				Type:           actionGetIssue,
+				Group:          groupIssues,
+				Label:          "Get issue",
+				Description:    "Fetch a GitLab issue, including its description.",
+				Fields:         []model.EventField{projectField, iidField},
+				Results:        issueResultFields(),
 				TimeoutSeconds: actionTimeoutSeconds,
 			},
 			allowServiceAccount: true,
@@ -266,25 +391,12 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		},
 		{
 			descriptor: model.ActionDescriptor{
-				Type:        actionGetMergeRequest,
-				Group:       groupMergeRequests,
-				Label:       "Get merge request",
-				Description: "Fetch a GitLab merge request, including its description.",
-				Fields:      []model.EventField{projectField, iidField},
-				Results: []model.EventField{
-					iidField,
-					{Key: "title", Label: "Title", Type: model.EventTypeText},
-					{Key: "state", Label: "State", Type: model.EventTypeText},
-					{Key: "description", Label: "Description", Type: model.EventTypeTextarea},
-					{Key: "source_branch", Label: "Source branch", Type: model.EventTypeText},
-					{Key: "target_branch", Label: "Target branch", Type: model.EventTypeText},
-					{Key: "author", Label: "Author", Type: model.EventTypeText},
-					{Key: "assignees", Label: "Assignees", Type: model.EventTypeText},
-					{Key: "reviewers", Label: "Reviewers", Type: model.EventTypeText},
-					{Key: "labels", Label: "Labels", Type: model.EventTypeText},
-					{Key: "merge_status", Label: "Merge status", Type: model.EventTypeText},
-					urlResult,
-				},
+				Type:           actionGetMergeRequest,
+				Group:          groupMergeRequests,
+				Label:          "Get merge request",
+				Description:    "Fetch a GitLab merge request, including its description.",
+				Fields:         []model.EventField{projectField, iidField},
+				Results:        mergeRequestResultFields(),
 				TimeoutSeconds: actionTimeoutSeconds,
 			},
 			allowServiceAccount: true,
@@ -304,7 +416,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 					{Key: "assignee_usernames", Label: "Assignees", Type: model.EventTypeText, Description: "Comma-separated GitLab usernames of project members."},
 					{Key: "milestone_id", Label: "Milestone ID", Type: model.EventTypeInt},
 				},
-				Results:        []model.EventField{iidField, urlResult},
+				Results:        issueResultFields(),
 				Emits:          []string{eventIssueOpened},
 				TimeoutSeconds: actionTimeoutSeconds,
 			},
@@ -325,7 +437,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 					{Key: "labels", Label: "Labels", Type: model.EventTypeText, Description: "Comma-separated label names that replace the current ones. Empty clears them."},
 					{Key: "state_event", Label: "State change", Type: model.EventTypeText, Description: "close or reopen."},
 				},
-				Results:        []model.EventField{{Key: "state", Label: "State", Type: model.EventTypeText}, urlResult},
+				Results:        issueResultFields(),
 				Emits:          []string{eventIssueClosed, eventIssueReopened},
 				TimeoutSeconds: actionTimeoutSeconds,
 			},
@@ -405,6 +517,8 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 				Results: []model.EventField{
 					{Key: "pipeline_id", Label: "Pipeline ID", Type: model.EventTypeInt},
 					{Key: "status", Label: "Status", Type: model.EventTypeText},
+					{Key: "ref", Label: "Ref", Type: model.EventTypeText},
+					{Key: "sha", Label: "Commit SHA", Type: model.EventTypeText},
 					urlResult,
 				},
 				Emits:          []string{eventPipelineSucceeded, eventPipelineFailed},
@@ -435,22 +549,7 @@ func (p *Plugin) runGetIssue(ctx context.Context, _ *actions.Context, actor *act
 		return nil, err
 	}
 
-	summary := issueToSummary(issue)
-	out := actions.Fields{
-		"iid":          actions.Int(int64(issue.IID)),
-		"title":        actions.Text(issue.Title),
-		"state":        actions.Text(issue.State),
-		"description":  actions.Textarea(issue.Description),
-		"labels":       actions.Text(strings.Join(issue.Labels, ",")),
-		"assignees":    actions.Text(strings.Join(summary.Assignees, ",")),
-		"milestone":    actions.Text(summary.Milestone),
-		"confidential": actions.Bool(issue.Confidential),
-		"url":          actions.Text(issue.WebURL),
-	}
-	if issue.Author != nil {
-		out["author"] = actions.Text(issue.Author.Username)
-	}
-	return out, nil
+	return issueResults(issue), nil
 }
 
 func (p *Plugin) runGetMergeRequest(ctx context.Context, _ *actions.Context, actor *actionActor, in actions.Fields) (actions.Fields, error) {
@@ -470,21 +569,7 @@ func (p *Plugin) runGetMergeRequest(ctx context.Context, _ *actions.Context, act
 		return nil, gitlabActionError(err)
 	}
 
-	summary := mrToSummary(mr)
-	return actions.Fields{
-		"iid":           actions.Int(int64(mr.IID)),
-		"title":         actions.Text(mr.Title),
-		"state":         actions.Text(mr.State),
-		"description":   actions.Textarea(mr.Description),
-		"source_branch": actions.Text(mr.SourceBranch),
-		"target_branch": actions.Text(mr.TargetBranch),
-		"author":        actions.Text(summary.Author),
-		"assignees":     actions.Text(eventUsernames(mr.Assignees)),
-		"reviewers":     actions.Text(eventUsernames(mr.Reviewers)),
-		"labels":        actions.Text(strings.Join(mr.Labels, ",")),
-		"merge_status":  actions.Text(mr.DetailedMergeStatus),
-		"url":           actions.Text(mr.WebURL),
-	}, nil
+	return mergeRequestResults(mr), nil
 }
 
 func (p *Plugin) runCreateIssue(ctx context.Context, _ *actions.Context, actor *actionActor, in actions.Fields) (actions.Fields, error) {
@@ -518,10 +603,7 @@ func (p *Plugin) runCreateIssue(ctx context.Context, _ *actions.Context, actor *
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
-	return actions.Fields{
-		"iid": actions.Int(int64(issue.IID)),
-		"url": actions.Text(issue.WebURL),
-	}, nil
+	return issueResults(issue), nil
 }
 
 func (p *Plugin) projectMemberIDs(ctx context.Context, actor *actionActor, projectPath string, usernames []string) ([]int, error) {
@@ -594,10 +676,7 @@ func (p *Plugin) runUpdateIssue(ctx context.Context, _ *actions.Context, actor *
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
-	return actions.Fields{
-		"state": actions.Text(issue.State),
-		"url":   actions.Text(issue.WebURL),
-	}, nil
+	return issueResults(issue), nil
 }
 
 // commentRunner comments on an issue or a merge request, as targetType names.
@@ -641,10 +720,12 @@ func (p *Plugin) runAddComment(ctx context.Context, actor *actionActor, targetTy
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
-	return actions.Fields{
+	result := actions.Fields{
 		"note_id": actions.Int(int64(out.NoteID)),
-		"url":     actions.Text(out.WebURL),
-	}, nil
+		"body":    actions.Textarea(out.Body),
+	}
+	setResultText(result, "url", out.WebURL)
+	return result, nil
 }
 
 // resolveActionNamespace resolves a project or group path the way /gitlab webhook does.
@@ -763,9 +844,10 @@ func (p *Plugin) runTriggerPipeline(ctx context.Context, _ *actions.Context, act
 	if pipeline == nil {
 		return nil, actionError(http.StatusBadGateway, "gitlab_failed", "GitLab did not return the pipeline", nil)
 	}
-	return actions.Fields{
-		"pipeline_id": actions.Int(int64(pipeline.PipelineID)),
-		"status":      actions.Text(pipeline.Status),
-		"url":         actions.Text(pipeline.WebURL),
-	}, nil
+	result := actions.Fields{"pipeline_id": actions.Int(int64(pipeline.PipelineID))}
+	setResultText(result, "status", pipeline.Status)
+	setResultText(result, "ref", pipeline.Ref)
+	setResultText(result, "sha", pipeline.SHA)
+	setResultText(result, "url", pipeline.WebURL)
+	return result, nil
 }

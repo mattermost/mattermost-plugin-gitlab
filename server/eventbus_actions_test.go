@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,7 @@ type fakeActionGitLab struct {
 	t            *testing.T
 	visibility   string
 	confidential bool
+	assignees    []map[string]any
 	hooks        []map[string]any
 
 	mu       sync.Mutex
@@ -44,7 +46,9 @@ type fakeActionGitLab struct {
 }
 
 func newFakeActionGitLab(t *testing.T) (*fakeActionGitLab, *httptest.Server) {
-	fake := &fakeActionGitLab{t: t, visibility: "public", bodies: map[string]map[string]any{}}
+	fake := &fakeActionGitLab{
+		t: t, visibility: "public", assignees: []map[string]any{{"username": "alice"}}, bodies: map[string]map[string]any{},
+	}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	return fake, server
@@ -76,6 +80,8 @@ func (f *fakeActionGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"id": 1, "iid": 12, "project_id": 123, "title": "Broken build", "state": "opened",
 		"description": "Steps", "labels": []string{"bug"}, "confidential": f.confidential,
 		"author": map[string]any{"username": "alice"}, "web_url": webURL + "/-/issues/12",
+		"assignees": f.assignees, "milestone": map[string]any{"title": "v2"}, "due_date": "2027-01-15", "weight": 2,
+		"user_notes_count": 4, "created_at": "2026-12-01T10:00:00Z",
 	}
 
 	var status int
@@ -98,7 +104,7 @@ func (f *fakeActionGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case request == "POST /issues":
 		status, response = http.StatusCreated, issue
 	case request == "POST /issues/12/notes":
-		status, response = http.StatusCreated, map[string]any{"id": 77, "body": "note"}
+		status, response = http.StatusCreated, map[string]any{"id": 77, "body": "Looking into it"}
 	case request == "POST /merge_requests/3/notes":
 		status, response = http.StatusCreated, map[string]any{"id": 78, "body": "note"}
 	case request == "GET /merge_requests/3":
@@ -108,6 +114,9 @@ func (f *fakeActionGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"author":    map[string]any{"username": "alice"},
 			"reviewers": []map[string]any{{"username": "bob"}},
 			"web_url":   webURL + "/-/merge_requests/3",
+			"draft":     true, "has_conflicts": true, "sha": "abc123", "changes_count": "4", "user_notes_count": 2,
+			"head_pipeline": map[string]any{"id": 9, "status": "failed"},
+			"merged_by":     map[string]any{"username": "carol"}, "merged_at": "2026-12-02T09:30:00+01:00",
 		}
 	case request == "GET /members/all":
 		status, response = http.StatusOK, []map[string]any{{"id": 7, "username": "alice"}}
@@ -116,7 +125,7 @@ func (f *fakeActionGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case request == "POST /hooks":
 		status, response = http.StatusCreated, map[string]any{"id": 99, "url": "https://example.com/plugins/com.github.manland.mattermost-plugin-gitlab/webhook"}
 	case request == "POST /pipeline":
-		status, response = http.StatusCreated, map[string]any{"id": 5, "status": "created", "ref": "main", "web_url": webURL + "/-/pipelines/5", "user": map[string]any{"name": "Alice"}}
+		status, response = http.StatusCreated, map[string]any{"id": 5, "status": "created", "ref": "main", "sha": "deadbeef", "web_url": webURL + "/-/pipelines/5", "user": map[string]any{"name": "Alice"}}
 	default:
 		f.t.Logf("unhandled GitLab request %s %s", r.Method, r.URL.Path)
 		status, response = http.StatusNotFound, map[string]any{"message": "404 Not Found"}
@@ -341,6 +350,13 @@ func TestReadActions(t *testing.T) {
 	assert.Equal(t, "Steps", issue.Fields["description"].Text)
 	assert.Equal(t, "alice", issue.Fields["author"].Text)
 	assert.Equal(t, "bug", issue.Fields["labels"].Text)
+	assert.Equal(t, "alice", issue.Fields["assignees"].Text)
+	assert.Equal(t, "v2", issue.Fields["milestone"].Text)
+	assert.Equal(t, "2027-01-15", issue.Fields["due_date"].Text)
+	assert.Equal(t, int64(2), issue.Fields["weight"].Int)
+	assert.Equal(t, int64(4), issue.Fields["user_notes_count"].Int)
+	assert.Equal(t, "2026-12-01T10:00:00Z", issue.Fields["created_at"].Text)
+	assertResultsDeclared(t, actionGetIssue, issue.Fields)
 
 	mr, err := p.OnActionCall(nil, originCall(actionGetMergeRequest, map[string]model.EventValue{
 		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(3),
@@ -349,8 +365,48 @@ func TestReadActions(t *testing.T) {
 	assert.Equal(t, "fix", mr.Fields["source_branch"].Text)
 	assert.Equal(t, "bob", mr.Fields["reviewers"].Text)
 	assert.Equal(t, "mergeable", mr.Fields["merge_status"].Text)
+	assert.True(t, mr.Fields["draft"].Bool)
+	assert.True(t, mr.Fields["has_conflicts"].Bool)
+	assert.Equal(t, "failed", mr.Fields["head_pipeline_status"].Text)
+	assert.Equal(t, "carol", mr.Fields["merged_by"].Text)
+	assert.Equal(t, "2026-12-02T08:30:00Z", mr.Fields["merged_at"].Text)
+	assert.Equal(t, "4", mr.Fields["changes_count"].Text)
+	assertResultsDeclared(t, actionGetMergeRequest, mr.Fields)
 
 	assert.True(t, fake.did("GET /issues/12"))
+}
+
+// assertResultsDeclared checks that the server would pass every result through unchanged.
+func assertResultsDeclared(t *testing.T, action string, results map[string]model.EventValue) {
+	t.Helper()
+	var p Plugin
+	for _, spec := range p.eventBusActionSpecs() {
+		if spec.descriptor.Type != action {
+			continue
+		}
+		filtered, err := model.FilterActionResults(spec.descriptor.Results, results)
+		require.NoError(t, err)
+		assert.Equal(t, results, filtered)
+		return
+	}
+	t.Fatalf("unknown action %s", action)
+}
+
+func TestReadActionsCutLongListsAtTheActionLimit(t *testing.T) {
+	fake, server := newFakeActionGitLab(t)
+	fake.assignees = nil
+	for i := range 200 {
+		fake.assignees = append(fake.assignees, map[string]any{"username": fmt.Sprintf("member%04d", i)})
+	}
+	p, _ := newActionTestPlugin(t, server.URL, nil)
+
+	issue, err := p.OnActionCall(nil, originCall(actionGetIssue, issueFields()))
+
+	require.NoError(t, err)
+	assignees := issue.Fields["assignees"].Text
+	assert.LessOrEqual(t, len(assignees), model.ActionTextMaxRunes)
+	assert.True(t, strings.HasSuffix(assignees, ",member0092"), assignees)
+	assertResultsDeclared(t, actionGetIssue, issue.Fields)
 }
 
 func TestActionInputValidation(t *testing.T) {
@@ -384,6 +440,8 @@ func TestWriteActions(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, int64(12), created.Fields["iid"].Int)
+	assert.Equal(t, "Broken build", created.Fields["title"].Text)
+	assertResultsDeclared(t, actionCreateIssue, created.Fields)
 	assert.Equal(t, []any{float64(7)}, fake.bodies["POST /issues"]["assignee_ids"])
 	assert.Equal(t, "bug,ui", fake.bodies["POST /issues"]["labels"])
 
@@ -392,6 +450,8 @@ func TestWriteActions(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, "closed", updated.Fields["state"].Text)
+	assert.Equal(t, "bug", updated.Fields["labels"].Text)
+	assertResultsDeclared(t, actionUpdateIssue, updated.Fields)
 	assert.Equal(t, map[string]any{"state_event": "close"}, fake.bodies["PUT /issues/12"])
 
 	comment, err := p.OnActionCall(nil, originCall(actionAddIssueComment, map[string]model.EventValue{
@@ -399,6 +459,8 @@ func TestWriteActions(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, int64(77), comment.Fields["note_id"].Int)
+	assert.Equal(t, "Looking into it", comment.Fields["body"].Text)
+	assertResultsDeclared(t, actionAddIssueComment, comment.Fields)
 
 	mrComment, err := p.OnActionCall(nil, originCall(actionAddMRComment, map[string]model.EventValue{
 		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(3), "body": model.EventTextareaValue("LGTM"),
@@ -534,5 +596,8 @@ func TestTriggerPipelineAction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), result.Fields["pipeline_id"].Int)
 	assert.Equal(t, "created", result.Fields["status"].Text)
+	assert.Equal(t, "main", result.Fields["ref"].Text)
+	assert.Equal(t, "deadbeef", result.Fields["sha"].Text)
+	assertResultsDeclared(t, actionTriggerPipeline, result.Fields)
 	assert.True(t, fake.did("POST /pipeline"))
 }
