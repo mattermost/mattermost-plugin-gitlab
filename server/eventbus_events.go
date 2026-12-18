@@ -6,6 +6,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -49,9 +51,15 @@ const (
 	eventMergeRequestMerged         = "merge_request_merged"
 	eventMergeRequestApproved       = "merge_request_approved"
 	eventMergeRequestUnapproved     = "merge_request_unapproved"
+	eventMergeRequestReadyForReview = "merge_request_ready_for_review"
+	eventMergeRequestReviewRequest  = "merge_request_review_requested"
+	eventMergeRequestAssigned       = "merge_request_assigned"
+	eventMergeRequestLabeled        = "merge_request_labeled"
 	eventIssueOpened                = "issue_opened"
 	eventIssueClosed                = "issue_closed"
 	eventIssueReopened              = "issue_reopened"
+	eventIssueAssigned              = "issue_assigned"
+	eventIssueLabeled               = "issue_labeled"
 	eventIssueCommentCreated        = "issue_comment_created"
 	eventMergeRequestCommentCreated = "merge_request_comment_created"
 	eventPush                       = "push"
@@ -236,6 +244,12 @@ func eventBusEventSpecs() []eventSpec {
 		idField("user_id", "User ID", "Mattermost user who changed the subscription."),
 	}
 
+	assigneeFields := []model.EventField{
+		textField("assignee_gitlab_username", "Assignee", "GitLab username of the added assignee."),
+		idField("assignee_user_id", "Assignee (Mattermost)", "Mattermost user connected to the assignee's GitLab account, when known."),
+	}
+	labelField := textField("label", "Label", "Name of the added label.")
+
 	return []eventSpec{
 		{eventMergeRequestOpened, groupMergeRequests, "Merge request opened", "A merge request was opened.", mergeRequestFields},
 		{eventMergeRequestClosed, groupMergeRequests, "Merge request closed", "A merge request was closed without merging.", mergeRequestFields},
@@ -243,9 +257,18 @@ func eventBusEventSpecs() []eventSpec {
 		{eventMergeRequestMerged, groupMergeRequests, "Merge request merged", "A merge request was merged.", mergeRequestFields},
 		{eventMergeRequestApproved, groupMergeRequests, "Merge request approved", "A merge request was approved.", mergeRequestFields},
 		{eventMergeRequestUnapproved, groupMergeRequests, "Merge request unapproved", "An approval was removed from a merge request.", mergeRequestFields},
+		{eventMergeRequestReadyForReview, groupMergeRequests, "Merge request ready for review", "A draft merge request was marked ready.", mergeRequestFields},
+		{eventMergeRequestReviewRequest, groupMergeRequests, "Merge request review requested", "Someone was asked to review a merge request.", withFields(mergeRequestFields,
+			textField("reviewer_gitlab_username", "Reviewer", "GitLab username of the requested reviewer."),
+			idField("reviewer_user_id", "Reviewer (Mattermost)", "Mattermost user connected to the reviewer's GitLab account, when known."),
+		)},
+		{eventMergeRequestAssigned, groupMergeRequests, "Merge request assigned", "Someone was assigned to a merge request.", withFields(mergeRequestFields, assigneeFields...)},
+		{eventMergeRequestLabeled, groupMergeRequests, "Merge request labeled", "A label was added to a merge request.", withFields(mergeRequestFields, labelField)},
 		{eventIssueOpened, groupIssues, "Issue opened", "An issue was opened.", issueFields},
 		{eventIssueClosed, groupIssues, "Issue closed", "An issue was closed.", issueFields},
 		{eventIssueReopened, groupIssues, "Issue reopened", "A closed issue was reopened.", issueFields},
+		{eventIssueAssigned, groupIssues, "Issue assigned", "Someone was assigned to an issue.", withFields(issueFields, assigneeFields...)},
+		{eventIssueLabeled, groupIssues, "Issue labeled", "A label was added to an issue.", withFields(issueFields, labelField)},
 		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", issueCommentFields},
 		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", mergeRequestCommentFields},
 		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", pushFields},
@@ -373,14 +396,134 @@ func (p *Plugin) emitWebhookEvent(event any, private bool, visibilityLevel *int)
 	if !p.eventBusReady() {
 		return
 	}
-	name, payload, confidential := webhookEventPayload(event, private, visibilityLevel)
-	if name == "" || ((private || confidential) && !p.canEmitPrivate()) {
+	mapped, confidential := webhookEvents(event, private, visibilityLevel)
+	if len(mapped) == 0 || ((private || confidential) && !p.canEmitPrivate()) {
 		return
 	}
-	if actor := payload.Text("actor_gitlab_username"); actor != "" {
-		setID(payload, "actor_user_id", p.getGitlabToUserIDMapping(actor))
+	var actorUserID string
+	if actor := mapped[0].payload.Text("actor_gitlab_username"); actor != "" {
+		actorUserID = p.getGitlabToUserIDMapping(actor)
 	}
-	p.emitEvent(name, payload, "")
+	for _, e := range mapped {
+		setID(e.payload, "actor_user_id", actorUserID)
+		for key, username := range e.users {
+			setID(e.payload, key, p.getGitlabToUserIDMapping(username))
+		}
+		p.emitEvent(e.name, e.payload, "")
+	}
+}
+
+// busEvent is one event mapped from a webhook. users maps payload keys for Mattermost user IDs
+// to the GitLab usernames they are looked up from.
+type busEvent struct {
+	name    string
+	payload events.Fields
+	users   map[string]string
+}
+
+// webhookEvents maps a parsed GitLab webhook to its events: the main one, followed by one per
+// reviewer, assignee or label the webhook added.
+func webhookEvents(event any, private bool, visibilityLevel *int) ([]busEvent, bool) {
+	name, payload, confidential := webhookEventPayload(event, private, visibilityLevel)
+	if payload == nil {
+		return nil, false
+	}
+	var mapped []busEvent
+	if name != "" {
+		mapped = append(mapped, busEvent{name: name, payload: payload})
+	}
+	return append(mapped, changeEvents(event, payload)...), confidential
+}
+
+// changeEvents derives events from what a merge request or issue webhook added. An opened item's
+// reviewers, assignees and labels all count as added.
+func changeEvents(event any, base events.Fields) []busEvent {
+	var mapped []busEvent
+	add := func(name string, extra events.Fields, users map[string]string) {
+		payload := maps.Clone(base)
+		maps.Copy(payload, extra)
+		mapped = append(mapped, busEvent{name: name, payload: payload, users: users})
+	}
+	addUsers := func(name, role string, users []*gitlabLib.EventUser) {
+		for _, u := range users {
+			if u == nil || u.Username == "" {
+				continue
+			}
+			extra := events.Fields{}
+			setText(extra, role+"_gitlab_username", u.Username)
+			add(name, extra, map[string]string{role + "_user_id": u.Username})
+		}
+	}
+	addLabels := func(name string, labels []*gitlabLib.EventLabel) {
+		for _, title := range labelTitles(labels) {
+			extra := events.Fields{}
+			setText(extra, "label", title)
+			add(name, extra, nil)
+		}
+	}
+
+	switch e := event.(type) {
+	case *gitlabLib.MergeEvent:
+		changes := e.Changes
+		if e.ObjectAttributes.Action == "open" {
+			addUsers(eventMergeRequestReviewRequest, "reviewer", e.Reviewers)
+			addUsers(eventMergeRequestAssigned, "assignee", e.Assignees)
+			addLabels(eventMergeRequestLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels))
+			break
+		}
+		if changes.Draft.Previous && !changes.Draft.Current {
+			add(eventMergeRequestReadyForReview, nil, nil)
+		}
+		addUsers(eventMergeRequestReviewRequest, "reviewer", addedUsers(changes.Reviewers.Previous, changes.Reviewers.Current))
+		addUsers(eventMergeRequestAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current))
+		addLabels(eventMergeRequestLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current))
+
+	case *gitlabLib.IssueEvent:
+		changes := e.Changes
+		if e.ObjectAttributes.Action == "open" {
+			var assignees []*gitlabLib.EventUser
+			if e.Assignees != nil {
+				for i := range *e.Assignees {
+					assignees = append(assignees, &(*e.Assignees)[i])
+				}
+			}
+			addUsers(eventIssueAssigned, "assignee", assignees)
+			addLabels(eventIssueLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels))
+			break
+		}
+		addUsers(eventIssueAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current))
+		addLabels(eventIssueLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current))
+	}
+	return mapped
+}
+
+func firstNonEmpty[T any](lists ...[]T) []T {
+	for _, list := range lists {
+		if len(list) > 0 {
+			return list
+		}
+	}
+	return nil
+}
+
+func addedUsers(previous, current []*gitlabLib.EventUser) []*gitlabLib.EventUser {
+	var added []*gitlabLib.EventUser
+	for _, u := range current {
+		if u != nil && !slices.ContainsFunc(previous, func(p *gitlabLib.EventUser) bool { return p != nil && p.Username == u.Username }) {
+			added = append(added, u)
+		}
+	}
+	return added
+}
+
+func addedLabels(previous, current []*gitlabLib.EventLabel) []*gitlabLib.EventLabel {
+	var added []*gitlabLib.EventLabel
+	for _, l := range current {
+		if l != nil && !slices.ContainsFunc(previous, func(p *gitlabLib.EventLabel) bool { return p != nil && p.Title == l.Title }) {
+			added = append(added, l)
+		}
+	}
+	return added
 }
 
 // webhookEventPayload maps a parsed GitLab webhook to an event name and payload. It returns an
@@ -413,6 +556,8 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 			name = eventMergeRequestApproved
 		case "unapproved":
 			name = eventMergeRequestUnapproved
+		case "update":
+			// Only the changes an update makes have events; see changeEvents.
 		default:
 			return "", nil, false
 		}
@@ -429,6 +574,7 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 			name = eventIssueClosed
 		case "reopen":
 			name = eventIssueReopened
+		case "update":
 		default:
 			return "", nil, false
 		}
@@ -622,11 +768,7 @@ func setMergeRequestAttributes(payload events.Fields, e *gitlabLib.MergeEvent) {
 	setInt(payload, "author_gitlab_id", attrs.AuthorID)
 	setList(payload, "assignees", eventUsernameList(e.Assignees))
 	setList(payload, "reviewers", eventUsernameList(e.Reviewers))
-	labels := e.Labels
-	if len(labels) == 0 {
-		labels = attrs.Labels
-	}
-	setList(payload, "labels", labelTitles(labels))
+	setList(payload, "labels", labelTitles(firstNonEmpty(e.Labels, attrs.Labels)))
 	setInt(payload, "milestone_id", attrs.MilestoneID)
 	setText(payload, "detailed_merge_status", attrs.DetailedMergeStatus)
 	setText(payload, "merge_commit_sha", attrs.MergeCommitSHA)
@@ -652,11 +794,7 @@ func setIssueAttributes(payload events.Fields, e *gitlabLib.IssueEvent) {
 		}
 		setList(payload, "assignees", names)
 	}
-	labels := e.Labels
-	if len(labels) == 0 {
-		labels = attrs.Labels
-	}
-	setList(payload, "labels", labelTitles(labels))
+	setList(payload, "labels", labelTitles(firstNonEmpty(e.Labels, attrs.Labels)))
 	setInt(payload, "milestone_id", attrs.MilestoneID)
 	if attrs.DueDate != nil {
 		setText(payload, "due_date", attrs.DueDate.String())

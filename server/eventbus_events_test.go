@@ -254,6 +254,103 @@ func TestWebhookEventPayload(t *testing.T) {
 	}
 }
 
+func TestWebhookChangeEvents(t *testing.T) {
+	type wantEvent struct {
+		name  string
+		extra events.Fields
+		users map[string]string
+	}
+	for _, tc := range []struct {
+		name      string
+		eventType gitlabLib.EventType
+		body      string
+		want      []wantEvent
+	}{
+		{
+			name:      "opened merge request requests its reviewers and adds its assignees and labels",
+			eventType: gitlabLib.EventTypeMergeRequest,
+			body: `{"object_kind": "merge_request", ` + testProjectJSON + `, "object_attributes": {"action": "open", "iid": 7},
+				"reviewers": [{"username": "bob"}], "assignees": [{"username": "carol"}], "labels": [{"title": "backend"}]}`,
+			want: []wantEvent{
+				{name: eventMergeRequestOpened},
+				{eventMergeRequestReviewRequest, events.Fields{"reviewer_gitlab_username": events.Text("bob")}, map[string]string{"reviewer_user_id": "bob"}},
+				{eventMergeRequestAssigned, events.Fields{"assignee_gitlab_username": events.Text("carol")}, map[string]string{"assignee_user_id": "carol"}},
+				{eventMergeRequestLabeled, events.Fields{"label": events.Text("backend")}, nil},
+			},
+		},
+		{
+			name:      "update marks a draft ready and adds only new reviewers and labels",
+			eventType: gitlabLib.EventTypeMergeRequest,
+			body: `{"object_kind": "merge_request", ` + testProjectJSON + `, "object_attributes": {"action": "update", "iid": 7}, "changes": {
+				"draft": {"previous": true, "current": false},
+				"reviewers": {"previous": [{"username": "bob"}], "current": [{"username": "bob"}, {"username": "dave"}]},
+				"labels": {"previous": [{"title": "backend"}], "current": [{"title": "frontend"}]}}}`,
+			want: []wantEvent{
+				{name: eventMergeRequestReadyForReview},
+				{eventMergeRequestReviewRequest, events.Fields{"reviewer_gitlab_username": events.Text("dave")}, map[string]string{"reviewer_user_id": "dave"}},
+				{eventMergeRequestLabeled, events.Fields{"label": events.Text("frontend")}, nil},
+			},
+		},
+		{
+			name:      "converting to draft or removing people has no event",
+			eventType: gitlabLib.EventTypeMergeRequest,
+			body: `{"object_kind": "merge_request", ` + testProjectJSON + `, "object_attributes": {"action": "update", "iid": 7}, "changes": {
+				"draft": {"previous": false, "current": true}, "assignees": {"previous": [{"username": "carol"}], "current": []}}}`,
+		},
+		{
+			name:      "opened issue adds its assignees and labels",
+			eventType: gitlabLib.EventTypeIssue,
+			body: `{"object_kind": "issue", ` + testProjectJSON + `, "object_attributes": {"action": "open", "iid": 4},
+				"assignees": [{"username": "erin"}], "labels": [{"title": "bug"}, {"title": "ui"}]}`,
+			want: []wantEvent{
+				{name: eventIssueOpened},
+				{eventIssueAssigned, events.Fields{"assignee_gitlab_username": events.Text("erin")}, map[string]string{"assignee_user_id": "erin"}},
+				{eventIssueLabeled, events.Fields{"label": events.Text("bug")}, nil},
+				{eventIssueLabeled, events.Fields{"label": events.Text("ui")}, nil},
+			},
+		},
+		{
+			name:      "closing an issue with a quick action also reports the label it added",
+			eventType: gitlabLib.EventTypeIssue,
+			body: `{"object_kind": "issue", ` + testProjectJSON + `, "object_attributes": {"action": "close", "iid": 4}, "changes": {
+				"labels": {"previous": [], "current": [{"title": "wontfix"}]}}}`,
+			want: []wantEvent{
+				{name: eventIssueClosed},
+				{eventIssueLabeled, events.Fields{"label": events.Text("wontfix")}, nil},
+			},
+		},
+		{
+			name:      "issue update assigns someone",
+			eventType: gitlabLib.EventTypeIssue,
+			body: `{"object_kind": "issue", ` + testProjectJSON + `, "object_attributes": {"action": "update", "iid": 4}, "changes": {
+				"assignees": {"previous": [], "current": [{"username": "frank"}]}}}`,
+			want: []wantEvent{
+				{eventIssueAssigned, events.Fields{"assignee_gitlab_username": events.Text("frank")}, map[string]string{"assignee_user_id": "frank"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapped, _ := webhookEvents(parseTestWebhook(t, tc.eventType, tc.body), false, nil)
+			require.Len(t, mapped, len(tc.want))
+			for i, want := range tc.want {
+				got := mapped[i]
+				assert.Equal(t, want.name, got.name)
+				assert.Equal(t, want.users, got.users)
+				assert.Equal(t, events.Text("group/project"), got.payload["project"])
+				for key, value := range want.extra {
+					assert.Equal(t, value, got.payload[key], key)
+				}
+				_, err := model.ValidateEventPayload(eventSpecFields(t, got.name), got.payload)
+				assert.NoError(t, err, got.name)
+			}
+			if len(mapped) > 1 {
+				mapped[1].payload["iid"] = events.Int(999)
+				assert.NotEqual(t, events.Int(999), mapped[0].payload["iid"], "derived events get their own payload")
+			}
+		})
+	}
+}
+
 func TestDiffCommentOnRemovedLineUsesOldPosition(t *testing.T) {
 	body := `{"object_kind": "note", ` + testProjectJSON + `, "object_attributes": {"id": 5, "noteable_type": "MergeRequest",
 		"position": {"old_path": "removed.go", "old_line": 7}}, "merge_request": {"iid": 8}}`
@@ -359,6 +456,25 @@ func TestEmitWebhookEventAddsMattermostActor(t *testing.T) {
 	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
 
 	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypePush, pushWebhookBody), false, nil)
+}
+
+func TestEmitWebhookEventResolvesEachDerivedEvent(t *testing.T) {
+	p, api := newRegisteredEventBusPlugin(t, &configuration{})
+	actorID, reviewerID := model.NewId(), model.NewId()
+	api.On("KVGet", "alice"+GitlabUsernameKey).Return([]byte(actorID), nil).Once()
+	api.On("KVGet", "bob"+GitlabUsernameKey).Return([]byte(reviewerID), nil).Once()
+	api.On("EmitEvent", eventMergeRequestReadyForReview, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
+		_, hasReviewer := payload["reviewer_user_id"]
+		return payload["actor_user_id"].Text == actorID && !hasReviewer
+	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
+	api.On("EmitEvent", eventMergeRequestReviewRequest, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
+		return payload["actor_user_id"].Text == actorID && payload["reviewer_user_id"].Text == reviewerID
+	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
+
+	body := `{"object_kind": "merge_request", "user": {"username": "alice"}, ` + testProjectJSON + `,
+		"object_attributes": {"action": "update", "iid": 7}, "changes": {"draft": {"previous": true, "current": false},
+		"reviewers": {"previous": [], "current": [{"username": "bob"}]}}}`
+	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeMergeRequest, body), false, nil)
 }
 
 func TestEmitWebhookEventLeavesOutUnmappedActor(t *testing.T) {
