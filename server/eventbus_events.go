@@ -205,6 +205,22 @@ func eventBusEventSpecs() []eventSpec {
 		textField("environment", "Environment", ""),
 		refField,
 		textField("short_sha", "Short commit SHA", ""),
+		intField("deployment_id", "Deployment ID", ""),
+		intField("deployable_id", "Job ID", "ID of the job that ran the deployment."),
+		textField("environment_slug", "Environment slug", ""),
+		textField("environment_url", "Environment URL", "External URL of the environment."),
+		textField("status", "Status", "success or failed."),
+		textField("status_changed_at", "Status changed at", ""),
+		textField("commit_title", "Commit title", ""),
+		textField("commit_url", "Commit URL", ""),
+	)
+	releaseFields := withFields(webhookFields,
+		textField("name", "Name", ""),
+		textField("tag", "Tag", ""),
+		intField("release_id", "Release ID", ""),
+		textField("description", "Description", "Start of the release notes."),
+		textField("released_at", "Released at", ""),
+		textField("sha", "Commit SHA", "Commit the release tag points to."),
 	)
 	userFields := []model.EventField{
 		idField("user_id", "User ID", "Mattermost user."),
@@ -234,7 +250,7 @@ func eventBusEventSpecs() []eventSpec {
 		{eventTagDeleted, groupRepository, "Tag deleted", "A tag was deleted.", tagFields},
 		{eventPipelineSucceeded, groupCICD, "Pipeline succeeded", "A pipeline finished successfully.", pipelineFields},
 		{eventPipelineFailed, groupCICD, "Pipeline failed", "A pipeline failed.", pipelineFields},
-		{eventReleaseCreated, groupDeployments, "Release created", "A release was created.", withFields(webhookFields, textField("name", "Name", ""), textField("tag", "Tag", ""))},
+		{eventReleaseCreated, groupDeployments, "Release created", "A release was created.", releaseFields},
 		{eventDeploymentSucceeded, groupDeployments, "Deployment succeeded", "A deployment finished successfully.", deploymentFields},
 		{eventDeploymentFailed, groupDeployments, "Deployment failed", "A deployment failed.", deploymentFields},
 		{eventUserConnected, groupAccounts, "GitLab account connected", "A Mattermost user connected their GitLab account.", userFields},
@@ -550,6 +566,10 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setText(payload, "url", e.URL)
 		setText(payload, "name", e.Name)
 		setText(payload, "tag", e.Tag)
+		setInt(payload, "release_id", e.ID)
+		setText(payload, "description", e.Description)
+		setText(payload, "released_at", e.ReleasedAt)
+		setText(payload, "sha", e.Commit.ID)
 
 	case *gitlabLib.DeploymentEvent:
 		switch e.Status {
@@ -567,6 +587,14 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setText(payload, "environment", e.Environment)
 		setText(payload, "ref", e.Ref)
 		setText(payload, "short_sha", e.ShortSHA)
+		setInt(payload, "deployment_id", e.DeploymentID)
+		setInt(payload, "deployable_id", e.DeployableID)
+		setText(payload, "environment_slug", e.EnvironmentSlug)
+		setText(payload, "environment_url", e.EnvironmentExternalURL)
+		setText(payload, "status", e.Status)
+		setText(payload, "status_changed_at", e.StatusChangedAt)
+		setText(payload, "commit_title", e.CommitTitle)
+		setText(payload, "commit_url", e.CommitURL)
 
 	default:
 		return "", nil, false
