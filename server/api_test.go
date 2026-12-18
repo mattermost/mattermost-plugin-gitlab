@@ -77,6 +77,69 @@ func TestCheckConfigured(t *testing.T) {
 	})
 }
 
+func TestGetConnectedIncludesLeftSidebarSetting(t *testing.T) {
+	enabled := true
+	disabled := false
+
+	for _, testCase := range []struct {
+		description       string
+		enableLeftSidebar *bool
+		expected          bool
+	}{
+		{
+			description:       "defaults to enabled when the setting is absent",
+			enableLeftSidebar: nil,
+			expected:          true,
+		},
+		{
+			description:       "enabled",
+			enableLeftSidebar: &enabled,
+			expected:          true,
+		},
+		{
+			description:       "disabled",
+			enableLeftSidebar: &disabled,
+			expected:          false,
+		},
+	} {
+		t.Run(testCase.description, func(t *testing.T) {
+			config := configuration{
+				GitlabURL:               "https://gitlab.example.com",
+				GitlabOAuthClientID:     "client-id",
+				GitlabOAuthClientSecret: "client-secret",
+				EncryptionKey:           "aaaaaaaaaaaaaaaa",
+				EnableLeftSidebar:       testCase.enableLeftSidebar,
+			}
+
+			plugin := Plugin{configuration: &config}
+			plugin.initializeAPI()
+
+			mockAPI := &plugintest.API{}
+			plugin.SetAPI(mockAPI)
+			plugin.client = pluginapi.NewClient(plugin.API, plugin.Driver)
+
+			mockAPI.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
+			mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+			mockAPI.On("KVGet", "user_id"+GitlabUserInfoKey).Return(nil, nil)
+			mockAPI.On("KVGet", "user_id"+GitlabMigrationTokenKey).Return(nil, nil)
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/connected?reminder=false", nil)
+			r.Header.Set("Mattermost-User-ID", "user_id")
+
+			plugin.ServeHTTP(nil, w, r)
+
+			result := w.Result()
+			defer func() { _ = result.Body.Close() }()
+			require.Equal(t, http.StatusOK, result.StatusCode)
+
+			var response map[string]any
+			require.NoError(t, json.NewDecoder(result.Body).Decode(&response))
+			assert.Equal(t, testCase.expected, response["enable_left_sidebar"])
+		})
+	}
+}
+
 func TestGetChannelSubscriptions(t *testing.T) {
 	setupPlugin := func(t *testing.T) (*Plugin, *plugintest.API) {
 		t.Helper()
