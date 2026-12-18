@@ -279,6 +279,35 @@ func TestWebhookChangeEvents(t *testing.T) {
 			},
 		},
 		{
+			name:      "first push to a new branch creates it",
+			eventType: gitlabLib.EventTypePush,
+			body: `{"object_kind": "push", "ref": "refs/heads/feature", "user_username": "dave", "total_commits_count": 1,
+				"before": "0000000000000000000000000000000000000000", "after": "bbb222", "commits": [{"id": "bbb222", "title": "Start"}], ` + testProjectJSON + `}`,
+			want: []wantEvent{
+				{eventPush, events.Fields{"commit_count": events.Int(1)}, nil},
+				{eventBranchCreated, events.Fields{
+					"ref": events.Text("feature"), "sha": events.Text("bbb222"), "actor_gitlab_username": events.Text("dave"),
+					"url": events.Text("https://gitlab.example.com/group/project/-/tree/feature"),
+				}, nil},
+			},
+		},
+		{
+			name:      "branch created from an existing commit has no push",
+			eventType: gitlabLib.EventTypePush,
+			body: `{"object_kind": "push", "ref": "refs/heads/feature", "total_commits_count": 0,
+				"before": "0000000000000000000000000000000000000000", "after": "bbb222", ` + testProjectJSON + `}`,
+			want: []wantEvent{{eventBranchCreated, events.Fields{"sha": events.Text("bbb222")}, nil}},
+		},
+		{
+			name:      "branch deleted",
+			eventType: gitlabLib.EventTypePush,
+			body: `{"object_kind": "push", "ref": "refs/heads/old", "total_commits_count": 0,
+				"before": "aaa111", "after": "0000000000000000000000000000000000000000", ` + testProjectJSON + `}`,
+			want: []wantEvent{{eventBranchDeleted, events.Fields{
+				"ref": events.Text("old"), "sha": events.Text("aaa111"), "url": events.Text("https://gitlab.example.com/group/project"),
+			}, nil}},
+		},
+		{
 			name:      "update marks a draft ready and adds only new reviewers and labels",
 			eventType: gitlabLib.EventTypeMergeRequest,
 			body: `{"object_kind": "merge_request", ` + testProjectJSON + `, "object_attributes": {"action": "update", "iid": 7}, "changes": {

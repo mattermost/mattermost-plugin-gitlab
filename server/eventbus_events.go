@@ -63,6 +63,8 @@ const (
 	eventIssueCommentCreated        = "issue_comment_created"
 	eventMergeRequestCommentCreated = "merge_request_comment_created"
 	eventPush                       = "push"
+	eventBranchCreated              = "branch_created"
+	eventBranchDeleted              = "branch_deleted"
 	eventTagCreated                 = "tag_created"
 	eventTagDeleted                 = "tag_deleted"
 	eventPipelineSucceeded          = "pipeline_succeeded"
@@ -188,6 +190,9 @@ func eventBusEventSpecs() []eventSpec {
 		textField("last_commit_url", "Last commit URL", ""),
 		textField("last_commit_author", "Last commit author", "Name of the last commit's author."),
 	)
+	branchFields := withFields(webhookFields, refField,
+		textField("sha", "Commit SHA", "Commit the branch points to, or pointed to before it was deleted."),
+	)
 	tagFields := withFields(webhookFields, refField,
 		textField("sha", "Commit SHA", "Commit the tag points to, or pointed to before it was deleted."),
 		textField("message", "Message", "Start of an annotated tag's message."),
@@ -272,6 +277,8 @@ func eventBusEventSpecs() []eventSpec {
 		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", issueCommentFields},
 		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", mergeRequestCommentFields},
 		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", pushFields},
+		{eventBranchCreated, groupRepository, "Branch created", "A branch was created.", branchFields},
+		{eventBranchDeleted, groupRepository, "Branch deleted", "A branch was deleted.", branchFields},
 		{eventTagCreated, groupRepository, "Tag created", "A tag was pushed.", tagFields},
 		{eventTagDeleted, groupRepository, "Tag deleted", "A tag was deleted.", tagFields},
 		{eventPipelineSucceeded, groupCICD, "Pipeline succeeded", "A pipeline finished successfully.", pipelineFields},
@@ -435,8 +442,8 @@ func webhookEvents(event any, private bool, visibilityLevel *int) ([]busEvent, b
 	return append(mapped, changeEvents(event, payload)...), confidential
 }
 
-// changeEvents derives events from what a merge request or issue webhook added. An opened item's
-// reviewers, assignees and labels all count as added.
+// changeEvents derives events from what a webhook added or removed: branches, and the reviewers,
+// assignees and labels of merge requests and issues. An opened item's all count as added.
 func changeEvents(event any, base events.Fields) []busEvent {
 	var mapped []busEvent
 	add := func(name string, extra events.Fields, users map[string]string) {
@@ -463,6 +470,23 @@ func changeEvents(event any, base events.Fields) []busEvent {
 	}
 
 	switch e := event.(type) {
+	case *gitlabLib.PushEvent:
+		name, sha, url := eventBranchCreated, e.After, base.Text("project_url")+"/-/tree/"+base.Text("ref")
+		switch {
+		case isZeroSHA(e.Before):
+		case isZeroSHA(e.After):
+			name, sha, url = eventBranchDeleted, e.Before, base.Text("project_url")
+		default:
+			return nil
+		}
+		payload := maps.Clone(base)
+		for _, key := range []string{"commit_count", "before", "after", "last_commit_title", "last_commit_url", "last_commit_author"} {
+			delete(payload, key)
+		}
+		setText(payload, "sha", sha)
+		setText(payload, "url", url)
+		mapped = append(mapped, busEvent{name: name, payload: payload})
+
 	case *gitlabLib.MergeEvent:
 		changes := e.Changes
 		if e.ObjectAttributes.Action == "open" {
@@ -627,10 +651,12 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		}
 
 	case *gitlabLib.PushEvent:
-		if e.TotalCommitsCount == 0 {
+		if e.TotalCommitsCount == 0 && !isZeroSHA(e.Before) && !isZeroSHA(e.After) {
 			return "", nil, false
 		}
-		name = eventPush
+		if e.TotalCommitsCount > 0 {
+			name = eventPush
+		}
 		branch := strings.TrimPrefix(e.Ref, "refs/heads/")
 		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.Project.WebURL+"/-/commits/"+branch)
