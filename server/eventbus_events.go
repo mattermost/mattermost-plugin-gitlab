@@ -188,6 +188,18 @@ func eventBusEventSpecs() []eventSpec {
 		refField,
 		textField("sha", "Commit SHA", ""),
 		textField("source", "Source", "What started the pipeline, such as push or schedule."),
+		intField("pipeline_iid", "Pipeline number", "Pipeline number within the project."),
+		textField("name", "Name", ""),
+		boolField("tag", "Tag pipeline", "Whether the pipeline ran for a tag."),
+		textField("status", "Status", "success or failed."),
+		textField("detailed_status", "Detailed status", ""),
+		textField("before_sha", "Previous commit SHA", ""),
+		intField("duration", "Duration", "Run time in seconds."),
+		intField("queued_duration", "Queued duration", "Time spent waiting in seconds."),
+		textField("commit_title", "Commit title", ""),
+		textField("commit_url", "Commit URL", ""),
+		intField("merge_request_iid", "Merge request IID", "Set when the pipeline ran for a merge request."),
+		textField("failed_jobs", "Failed jobs", "Comma-separated names of failed jobs that were not allowed to fail."),
 	)
 	deploymentFields := withFields(webhookFields,
 		textField("environment", "Environment", ""),
@@ -507,6 +519,26 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setText(payload, "ref", e.ObjectAttributes.Ref)
 		setText(payload, "sha", e.ObjectAttributes.SHA)
 		setText(payload, "source", e.ObjectAttributes.Source)
+		setInt(payload, "pipeline_iid", e.ObjectAttributes.IID)
+		setText(payload, "name", e.ObjectAttributes.Name)
+		payload["tag"] = events.Bool(e.ObjectAttributes.Tag)
+		setText(payload, "status", e.ObjectAttributes.Status)
+		setText(payload, "detailed_status", e.ObjectAttributes.DetailedStatus)
+		if !isZeroSHA(e.ObjectAttributes.BeforeSHA) {
+			setText(payload, "before_sha", e.ObjectAttributes.BeforeSHA)
+		}
+		setInt(payload, "duration", e.ObjectAttributes.Duration)
+		setInt(payload, "queued_duration", e.ObjectAttributes.QueuedDuration)
+		setText(payload, "commit_title", e.Commit.Title)
+		setText(payload, "commit_url", e.Commit.URL)
+		setInt(payload, "merge_request_iid", e.MergeRequest.IID)
+		var failedJobs []string
+		for _, build := range e.Builds {
+			if build.Status == "failed" && !build.AllowFailure {
+				failedJobs = append(failedJobs, build.Name)
+			}
+		}
+		setList(payload, "failed_jobs", failedJobs)
 
 	case *gitlabLib.ReleaseEvent:
 		if e.Action != "create" {
