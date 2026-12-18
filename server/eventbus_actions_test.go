@@ -99,6 +99,8 @@ func (f *fakeActionGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status, response = http.StatusCreated, issue
 	case request == "POST /issues/12/notes":
 		status, response = http.StatusCreated, map[string]any{"id": 77, "body": "note"}
+	case request == "POST /merge_requests/3/notes":
+		status, response = http.StatusCreated, map[string]any{"id": 78, "body": "note"}
 	case request == "GET /merge_requests/3":
 		status, response = http.StatusOK, map[string]any{
 			"id": 2, "iid": 3, "project_id": 123, "title": "Fix build", "state": "opened",
@@ -359,7 +361,7 @@ func TestActionInputValidation(t *testing.T) {
 		"missing project": originCall(actionGetIssue, map[string]model.EventValue{"iid": model.EventIntValue(1)}),
 		"missing iid":     originCall(actionGetIssue, map[string]model.EventValue{"project": model.EventTextValue(testActionProject)}),
 		"bad project":     originCall(actionGetIssue, map[string]model.EventValue{"project": model.EventTextValue("project"), "iid": model.EventIntValue(1)}),
-		"bad target":      originCall(actionAddComment, map[string]model.EventValue{"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "target_type": model.EventTextValue("epic"), "body": model.EventTextareaValue("hi")}),
+		"empty comment":   originCall(actionAddIssueComment, map[string]model.EventValue{"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "body": model.EventTextareaValue("  ")}),
 		"bad state":       originCall(actionUpdateIssue, map[string]model.EventValue{"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "state_event": model.EventTextValue("delete")}),
 		"unknown member":  originCall(actionCreateIssue, map[string]model.EventValue{"project": model.EventTextValue(testActionProject), "title": model.EventTextValue("New"), "assignee_usernames": model.EventTextValue("mallory")}),
 	} {
@@ -392,12 +394,19 @@ func TestWriteActions(t *testing.T) {
 	assert.Equal(t, "closed", updated.Fields["state"].Text)
 	assert.Equal(t, map[string]any{"state_event": "close"}, fake.bodies["PUT /issues/12"])
 
-	comment, err := p.OnActionCall(nil, originCall(actionAddComment, map[string]model.EventValue{
-		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12),
-		"target_type": model.EventTextValue("issue"), "body": model.EventTextareaValue("Looking into it"),
+	comment, err := p.OnActionCall(nil, originCall(actionAddIssueComment, map[string]model.EventValue{
+		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "body": model.EventTextareaValue("Looking into it"),
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, int64(77), comment.Fields["note_id"].Int)
+
+	mrComment, err := p.OnActionCall(nil, originCall(actionAddMRComment, map[string]model.EventValue{
+		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(3), "body": model.EventTextareaValue("LGTM"),
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, int64(78), mrComment.Fields["note_id"].Int)
+	assert.Equal(t, map[string]any{"body": "LGTM"}, fake.bodies["POST /merge_requests/3/notes"])
+	assert.False(t, fake.did("GET /merge_requests/3"), "merge request comments skip the confidential check")
 }
 
 func TestActionsRespectPrivateRepositorySetting(t *testing.T) {
@@ -423,9 +432,8 @@ func TestActionsRespectPrivateRepositorySetting(t *testing.T) {
 		_, err := p.OnActionCall(nil, originCall(actionGetIssue, issueFields()))
 		requireActionStatus(t, err, http.StatusForbidden)
 
-		_, err = p.OnActionCall(nil, originCall(actionAddComment, map[string]model.EventValue{
-			"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12),
-			"target_type": model.EventTextValue("issue"), "body": model.EventTextareaValue("hi"),
+		_, err = p.OnActionCall(nil, originCall(actionAddIssueComment, map[string]model.EventValue{
+			"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "body": model.EventTextareaValue("hi"),
 		}))
 		requireActionStatus(t, err, http.StatusForbidden)
 		assert.False(t, fake.did("POST /issues/12/notes"))

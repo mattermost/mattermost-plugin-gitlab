@@ -26,7 +26,8 @@ const (
 	actionGetMergeRequest  = "get_merge_request"
 	actionCreateIssue      = "create_issue"
 	actionUpdateIssue      = "update_issue"
-	actionAddComment       = "add_comment"
+	actionAddIssueComment  = "add_issue_comment"
+	actionAddMRComment     = "add_merge_request_comment"
 	actionGetWebhookStatus = "get_webhook_status"
 	actionCreateWebhook    = "create_webhook"
 	actionTriggerPipeline  = "trigger_pipeline"
@@ -234,6 +235,8 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 	projectField := model.EventField{Key: "project", Label: "Project", Type: model.EventTypeText, Description: "Full project path, such as group/project."}
 	iidField := model.EventField{Key: "iid", Label: "Number", Type: model.EventTypeInt}
 	urlResult := model.EventField{Key: "url", Label: "URL", Type: model.EventTypeText}
+	commentBodyField := model.EventField{Key: "body", Label: "Comment", Type: model.EventTypeTextarea}
+	commentResults := []model.EventField{{Key: "note_id", Label: "Comment ID", Type: model.EventTypeInt}, urlResult}
 	namespaceField := model.EventField{Key: "namespace", Label: "Project or group", Type: model.EventTypeText, Description: "Full path of the project or group."}
 
 	return []actionSpec{
@@ -331,22 +334,31 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		},
 		{
 			descriptor: model.ActionDescriptor{
-				Type:        actionAddComment,
-				Group:       groupIssues,
-				Label:       "Add comment",
-				Description: "Comment on a GitLab issue or merge request.",
-				Fields: []model.EventField{
-					{Key: "target_type", Label: "Target type", Type: model.EventTypeText, Description: "issue or merge_request."},
-					projectField,
-					iidField,
-					{Key: "body", Label: "Comment", Type: model.EventTypeTextarea},
-				},
-				Results:        []model.EventField{{Key: "note_id", Label: "Comment ID", Type: model.EventTypeInt}, urlResult},
-				Emits:          []string{eventIssueCommentCreated, eventMergeRequestCommentCreated},
+				Type:           actionAddIssueComment,
+				Group:          groupIssues,
+				Label:          "Comment on issue",
+				Description:    "Add a comment to a GitLab issue.",
+				Fields:         []model.EventField{projectField, iidField, commentBodyField},
+				Results:        commentResults,
+				Emits:          []string{eventIssueCommentCreated},
 				TimeoutSeconds: actionTimeoutSeconds,
 			},
 			allowServiceAccount: true,
-			run:                 p.runAddComment,
+			run:                 p.commentRunner("issue"),
+		},
+		{
+			descriptor: model.ActionDescriptor{
+				Type:           actionAddMRComment,
+				Group:          groupMergeRequests,
+				Label:          "Comment on merge request",
+				Description:    "Add a comment to a GitLab merge request.",
+				Fields:         []model.EventField{projectField, iidField, commentBodyField},
+				Results:        commentResults,
+				Emits:          []string{eventMergeRequestCommentCreated},
+				TimeoutSeconds: actionTimeoutSeconds,
+			},
+			allowServiceAccount: true,
+			run:                 p.commentRunner("merge_request"),
 		},
 		{
 			descriptor: model.ActionDescriptor{
@@ -588,7 +600,14 @@ func (p *Plugin) runUpdateIssue(ctx context.Context, _ *actions.Context, actor *
 	}, nil
 }
 
-func (p *Plugin) runAddComment(ctx context.Context, _ *actions.Context, actor *actionActor, in actions.Fields) (actions.Fields, error) {
+// commentRunner comments on an issue or a merge request, as targetType names.
+func (p *Plugin) commentRunner(targetType string) func(context.Context, *actions.Context, *actionActor, actions.Fields) (actions.Fields, error) {
+	return func(ctx context.Context, _ *actions.Context, actor *actionActor, in actions.Fields) (actions.Fields, error) {
+		return p.runAddComment(ctx, actor, targetType, in)
+	}
+}
+
+func (p *Plugin) runAddComment(ctx context.Context, actor *actionActor, targetType string, in actions.Fields) (actions.Fields, error) {
 	projectPath, err := requireText(in, "project")
 	if err != nil {
 		return nil, err
@@ -596,10 +615,6 @@ func (p *Plugin) runAddComment(ctx context.Context, _ *actions.Context, actor *a
 	iid, err := requirePositive(in, "iid")
 	if err != nil {
 		return nil, err
-	}
-	targetType := in.Text("target_type")
-	if targetType != "issue" && targetType != "merge_request" {
-		return nil, actionError(http.StatusBadRequest, "invalid_target_type", "target_type must be issue or merge_request", nil)
 	}
 	if strings.TrimSpace(in.Textarea("body")) == "" {
 		return nil, actionError(http.StatusBadRequest, "missing_field", "body is required", nil)
