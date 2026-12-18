@@ -113,9 +113,45 @@ func eventBusEventSpecs() []eventSpec {
 	iid := intField("iid", "Number", "Number of the issue or merge request within the project.")
 	title := textField("title", "Title", "")
 	confidential := boolField("confidential", "Confidential", "Whether the issue or comment is confidential.")
+	sourceBranch := textField("source_branch", "Source branch", "")
+	targetBranch := textField("target_branch", "Target branch", "")
+	draft := boolField("draft", "Draft", "Whether the merge request is a draft.")
+	labels := textField("labels", "Labels", "Comma-separated label names.")
+	noteFields := []model.EventField{
+		intField("note_id", "Comment ID", ""),
+		textField("note", "Comment", "Start of the comment."),
+		textField("discussion_id", "Discussion ID", "Thread the comment belongs to."),
+	}
 	mergeRequestFields := withFields(webhookFields, iid, title,
-		textField("source_branch", "Source branch", ""),
-		textField("target_branch", "Target branch", ""),
+		textField("description", "Description", "Start of the description."),
+		textField("state", "State", "opened, closed, locked or merged."),
+		draft,
+		sourceBranch,
+		targetBranch,
+		intField("author_gitlab_id", "Author GitLab ID", "GitLab user ID of the merge request author."),
+		textField("assignees", "Assignees", "Comma-separated GitLab usernames."),
+		textField("reviewers", "Reviewers", "Comma-separated GitLab usernames."),
+		labels,
+		intField("milestone_id", "Milestone ID", ""),
+		textField("detailed_merge_status", "Merge status", "GitLab's detailed merge status, such as mergeable or ci_still_running."),
+		textField("merge_commit_sha", "Merge commit SHA", "Set once the merge request is merged."),
+		textField("last_commit_sha", "Last commit SHA", ""),
+		textField("last_commit_title", "Last commit title", ""),
+		intField("head_pipeline_id", "Head pipeline ID", ""),
+		boolField("blocking_discussions_resolved", "Blocking threads resolved", ""),
+	)
+	mergeRequestCommentFields := withFields(webhookFields, iid, title,
+		textField("state", "State", "State of the merge request."),
+		draft,
+		sourceBranch,
+		targetBranch,
+		labels,
+		boolField("confidential", "Internal", "Whether the comment is internal."),
+	)
+	mergeRequestCommentFields = withFields(mergeRequestCommentFields, noteFields...)
+	mergeRequestCommentFields = withFields(mergeRequestCommentFields,
+		textField("file_path", "File", "File a diff comment is on."),
+		intField("line", "Line", "Line a diff comment is on."),
 	)
 	issueFields := withFields(webhookFields, iid, title, confidential)
 	commentFields := withFields(webhookFields, iid, title, confidential, intField("note_id", "Comment ID", ""))
@@ -154,7 +190,7 @@ func eventBusEventSpecs() []eventSpec {
 		{eventIssueClosed, groupIssues, "Issue closed", "An issue was closed.", issueFields},
 		{eventIssueReopened, groupIssues, "Issue reopened", "A closed issue was reopened.", issueFields},
 		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", commentFields},
-		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", commentFields},
+		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", mergeRequestCommentFields},
 		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", withFields(webhookFields, refField, intField("commit_count", "Commit count", ""))},
 		{eventTagCreated, groupRepository, "Tag created", "A tag was pushed.", tagFields},
 		{eventTagDeleted, groupRepository, "Tag deleted", "A tag was deleted.", tagFields},
@@ -322,10 +358,7 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
-		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
-		setText(payload, "title", e.ObjectAttributes.Title)
-		setText(payload, "source_branch", e.ObjectAttributes.SourceBranch)
-		setText(payload, "target_branch", e.ObjectAttributes.TargetBranch)
+		setMergeRequestAttributes(payload, e)
 
 	case *gitlabLib.IssueEvent:
 		switch e.ObjectAttributes.Action {
@@ -367,9 +400,23 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
-		payload["iid"] = events.Int(int64(e.MergeRequest.IID))
-		setText(payload, "title", e.MergeRequest.Title)
-		payload["note_id"] = events.Int(int64(e.ObjectAttributes.ID))
+		mr := e.MergeRequest
+		payload["iid"] = events.Int(int64(mr.IID))
+		setText(payload, "title", mr.Title)
+		setText(payload, "state", mr.State)
+		payload["draft"] = events.Bool(mr.WorkInProgress)
+		setText(payload, "source_branch", mr.SourceBranch)
+		setText(payload, "target_branch", mr.TargetBranch)
+		setList(payload, "labels", labelTitles(mr.Labels))
+		setNote(payload, e.ObjectAttributes.ID, e.ObjectAttributes.Note, e.ObjectAttributes.DiscussionID)
+		if position := e.ObjectAttributes.Position; position != nil {
+			path, line := position.NewPath, position.NewLine
+			if path == "" {
+				path, line = position.OldPath, position.OldLine
+			}
+			setText(payload, "file_path", path)
+			setInt(payload, "line", line)
+		}
 
 	case *gitlabLib.PushEvent:
 		if e.TotalCommitsCount == 0 {
@@ -448,6 +495,60 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 	return name, payload, confidential
 }
 
+func setMergeRequestAttributes(payload events.Fields, e *gitlabLib.MergeEvent) {
+	attrs := e.ObjectAttributes
+	payload["iid"] = events.Int(int64(attrs.IID))
+	setText(payload, "title", attrs.Title)
+	setText(payload, "description", attrs.Description)
+	setText(payload, "state", attrs.State)
+	payload["draft"] = events.Bool(attrs.Draft || attrs.WorkInProgress)
+	setText(payload, "source_branch", attrs.SourceBranch)
+	setText(payload, "target_branch", attrs.TargetBranch)
+	setInt(payload, "author_gitlab_id", attrs.AuthorID)
+	setList(payload, "assignees", eventUsernameList(e.Assignees))
+	setList(payload, "reviewers", eventUsernameList(e.Reviewers))
+	labels := e.Labels
+	if len(labels) == 0 {
+		labels = attrs.Labels
+	}
+	setList(payload, "labels", labelTitles(labels))
+	setInt(payload, "milestone_id", attrs.MilestoneID)
+	setText(payload, "detailed_merge_status", attrs.DetailedMergeStatus)
+	setText(payload, "merge_commit_sha", attrs.MergeCommitSHA)
+	setText(payload, "last_commit_sha", attrs.LastCommit.ID)
+	setText(payload, "last_commit_title", attrs.LastCommit.Title)
+	if attrs.HeadPipelineID != nil {
+		setInt(payload, "head_pipeline_id", *attrs.HeadPipelineID)
+	}
+	payload["blocking_discussions_resolved"] = events.Bool(attrs.BlockingDiscussionsResolved)
+}
+
+func setNote(payload events.Fields, id int, note, discussionID string) {
+	setInt(payload, "note_id", id)
+	setText(payload, "note", note)
+	setText(payload, "discussion_id", discussionID)
+}
+
+func eventUsernameList(users []*gitlabLib.EventUser) []string {
+	names := make([]string, 0, len(users))
+	for _, u := range users {
+		if u != nil {
+			names = append(names, u.Username)
+		}
+	}
+	return names
+}
+
+func labelTitles(labels []*gitlabLib.EventLabel) []string {
+	titles := make([]string, 0, len(labels))
+	for _, l := range labels {
+		if l != nil {
+			titles = append(titles, l.Title)
+		}
+	}
+	return titles
+}
+
 func setEventUser(payload events.Fields, user *gitlabLib.EventUser) {
 	if user != nil {
 		setText(payload, "actor_gitlab_username", user.Username)
@@ -482,6 +583,47 @@ func setText(payload events.Fields, key, value string) {
 		value = string([]rune(value)[:model.EventTextMaxRunes])
 	}
 	payload[key] = events.Text(value)
+}
+
+// setInt sets an int value, leaving out zero, which GitLab sends for unset IDs and counts.
+func setInt(payload events.Fields, key string, value int) {
+	if value != 0 {
+		payload[key] = events.Int(int64(value))
+	}
+}
+
+// setList sets a comma-separated list, cut after the last item that fits the event text limit
+// so no name is split.
+func setList(payload events.Fields, key string, items []string) {
+	setText(payload, key, joinWithinLimit(items, model.EventTextMaxRunes))
+}
+
+// joinWithinLimit joins the items with commas, dropping the ones past maxRunes. An item that
+// alone exceeds the limit is cut, so the result is never empty when an item is not.
+func joinWithinLimit(items []string, maxRunes int) string {
+	var b strings.Builder
+	used := 0
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		length := utf8.RuneCountInString(item)
+		if used == 0 && length > maxRunes {
+			return string([]rune(item)[:maxRunes])
+		}
+		if used > 0 {
+			length++
+		}
+		if used+length > maxRunes {
+			break
+		}
+		if used > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(item)
+		used += length
+	}
+	return b.String()
 }
 
 // setID sets an ID value, leaving out anything that isn't a valid Mattermost ID.

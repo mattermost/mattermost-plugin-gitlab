@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,12 +58,21 @@ func TestWebhookEventPayload(t *testing.T) {
 			name:      "merge request merged",
 			eventType: gitlabLib.EventTypeMergeRequest,
 			body: `{"object_kind": "merge_request", "user": {"username": "alice", "name": "Alice Liddell"}, ` + testProjectJSON + `,
-				"object_attributes": {"action": "merge", "iid": 7, "title": "Add feature", "url": "https://gitlab.example.com/group/project/-/merge_requests/7", "source_branch": "feature", "target_branch": "main"}}`,
+				"object_attributes": {"action": "merge", "iid": 7, "title": "Add feature", "url": "https://gitlab.example.com/group/project/-/merge_requests/7",
+					"source_branch": "feature", "target_branch": "main", "description": "Adds the feature", "state": "merged", "draft": false,
+					"author_id": 11, "milestone_id": 3, "detailed_merge_status": "not_open", "merge_commit_sha": "feedface", "head_pipeline_id": 900,
+					"blocking_discussions_resolved": true, "last_commit": {"id": "c0ffee", "title": "Final touch"}},
+				"labels": [{"title": "backend"}, {"title": "feature"}],
+				"assignees": [{"username": "alice"}], "reviewers": [{"username": "bob"}, {"username": "carol"}]}`,
 			wantEvent: eventMergeRequestMerged,
 			want: events.Fields{
 				"iid": events.Int(7), "title": events.Text("Add feature"), "source_branch": events.Text("feature"), "target_branch": events.Text("main"),
 				"url": events.Text("https://gitlab.example.com/group/project/-/merge_requests/7"), "actor_gitlab_username": events.Text("alice"),
-				"actor_name": events.Text("Alice Liddell"),
+				"actor_name": events.Text("Alice Liddell"), "description": events.Text("Adds the feature"), "state": events.Text("merged"),
+				"draft": events.Bool(false), "author_gitlab_id": events.Int(11), "assignees": events.Text("alice"), "reviewers": events.Text("bob,carol"),
+				"labels": events.Text("backend,feature"), "milestone_id": events.Int(3), "detailed_merge_status": events.Text("not_open"),
+				"merge_commit_sha": events.Text("feedface"), "last_commit_sha": events.Text("c0ffee"), "last_commit_title": events.Text("Final touch"),
+				"head_pipeline_id": events.Int(900), "blocking_discussions_resolved": events.Bool(true),
 			},
 		},
 		{
@@ -102,9 +112,16 @@ func TestWebhookEventPayload(t *testing.T) {
 			name:      "internal merge request note is confidential",
 			eventType: gitlabLib.EventTypeNote,
 			body: `{"object_kind": "note", "event_type": "confidential_note", ` + testProjectJSON + `,
-				"object_attributes": {"id": 5, "noteable_type": "MergeRequest"}, "merge_request": {"iid": 8, "title": "MR"}}`,
-			wantEvent:    eventMergeRequestCommentCreated,
-			want:         events.Fields{"iid": events.Int(8), "note_id": events.Int(5), "confidential": events.Bool(true)},
+				"object_attributes": {"id": 5, "noteable_type": "MergeRequest", "note": "Please rename this", "discussion_id": "abc123",
+					"position": {"new_path": "server/plugin.go", "new_line": 42}},
+				"merge_request": {"iid": 8, "title": "MR", "state": "opened", "work_in_progress": true, "source_branch": "feature", "target_branch": "main",
+					"labels": [{"title": "review"}]}}`,
+			wantEvent: eventMergeRequestCommentCreated,
+			want: events.Fields{
+				"iid": events.Int(8), "note_id": events.Int(5), "confidential": events.Bool(true), "note": events.Text("Please rename this"),
+				"discussion_id": events.Text("abc123"), "file_path": events.Text("server/plugin.go"), "line": events.Int(42),
+				"state": events.Text("opened"), "draft": events.Bool(true), "source_branch": events.Text("feature"), "labels": events.Text("review"),
+			},
 			confidential: true,
 		},
 		{
@@ -195,6 +212,31 @@ func TestWebhookEventPayload(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestDiffCommentOnRemovedLineUsesOldPosition(t *testing.T) {
+	body := `{"object_kind": "note", ` + testProjectJSON + `, "object_attributes": {"id": 5, "noteable_type": "MergeRequest",
+		"position": {"old_path": "removed.go", "old_line": 7}}, "merge_request": {"iid": 8}}`
+
+	_, payload, _ := webhookEventPayload(parseTestWebhook(t, gitlabLib.EventTypeNote, body), false, nil)
+
+	assert.Equal(t, events.Text("removed.go"), payload["file_path"])
+	assert.Equal(t, events.Int(7), payload["line"])
+}
+
+func TestJoinWithinLimit(t *testing.T) {
+	assert.Equal(t, "a,bb", joinWithinLimit([]string{"a", "", "bb", "ccc"}, 5))
+	assert.Equal(t, "a,bb", joinWithinLimit([]string{"a", "bb", "ccc"}, 6), "an item that doesn't fit whole is dropped")
+	assert.Equal(t, "abc", joinWithinLimit([]string{"abcdef", "g"}, 3), "a lone oversized item is cut")
+	assert.Equal(t, "", joinWithinLimit(nil, 5))
+
+	names := make([]string, 0, 40)
+	for i := range 40 {
+		names = append(names, fmt.Sprintf("user%02d", i))
+	}
+	joined := joinWithinLimit(names, model.EventTextMaxRunes)
+	assert.LessOrEqual(t, len(joined), model.EventTextMaxRunes)
+	assert.True(t, strings.HasSuffix(joined, ",user17"), joined)
 }
 
 func TestWebhookVisibility(t *testing.T) {
