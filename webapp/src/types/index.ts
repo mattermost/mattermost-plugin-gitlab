@@ -6,6 +6,7 @@ import {Item} from './gitlab_items';
 export type ConnectedData = {
     gitlab_url: string;
     connected: boolean;
+    enable_left_sidebar: boolean;
     organization: string;
     gitlab_username: string;
     settings: UserSettingsData;
