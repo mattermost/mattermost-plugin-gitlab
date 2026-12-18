@@ -92,20 +92,28 @@ func TestWebhookEventPayload(t *testing.T) {
 		{
 			name:      "issue closed",
 			eventType: gitlabLib.EventTypeIssue,
-			body:      `{"object_kind": "issue", ` + testProjectJSON + `, "object_attributes": {"action": "close", "iid": 4, "title": "Bug"}}`,
+			body: `{"object_kind": "issue", ` + testProjectJSON + `, "object_attributes": {"action": "close", "iid": 4, "title": "Bug",
+					"description": "It breaks", "state": "closed", "author_id": 12, "milestone_id": 2, "due_date": "2027-01-15", "weight": 3},
+				"labels": [{"title": "bug"}], "assignees": [{"username": "bob"}, {"username": "carol"}]}`,
 			wantEvent: eventIssueClosed,
-			want:      events.Fields{"iid": events.Int(4), "confidential": events.Bool(false)},
+			want: events.Fields{
+				"iid": events.Int(4), "confidential": events.Bool(false), "description": events.Text("It breaks"), "state": events.Text("closed"),
+				"author_gitlab_id": events.Int(12), "assignees": events.Text("bob,carol"), "labels": events.Text("bug"), "milestone_id": events.Int(2),
+				"due_date": events.Text("2027-01-15"), "weight": events.Int(3),
+			},
 		},
 		{
 			name:      "issue comment",
 			eventType: gitlabLib.EventTypeNote,
 			body: `{"object_kind": "note", "user": {"username": "carol", "name": "Carol"}, "project_id": 5, ` + testProjectJSON + `,
-				"object_attributes": {"id": 99, "noteable_type": "Issue", "url": "https://gitlab.example.com/group/project/-/issues/4#note_99"},
-				"issue": {"iid": 4, "title": "Bug"}}`,
+				"object_attributes": {"id": 99, "noteable_type": "Issue", "url": "https://gitlab.example.com/group/project/-/issues/4#note_99",
+					"note": "Same here", "discussion_id": "d1"},
+				"issue": {"iid": 4, "title": "Bug", "state": "opened", "labels": [{"title": "bug"}]}}`,
 			wantEvent: eventIssueCommentCreated,
 			want: events.Fields{
 				"iid": events.Int(4), "note_id": events.Int(99), "actor_gitlab_username": events.Text("carol"), "actor_name": events.Text("Carol"),
-				"confidential": events.Bool(false), "project_id": events.Int(5),
+				"confidential": events.Bool(false), "project_id": events.Int(5), "note": events.Text("Same here"),
+				"discussion_id": events.Text("d1"), "state": events.Text("opened"), "labels": events.Text("bug"),
 			},
 		},
 		{

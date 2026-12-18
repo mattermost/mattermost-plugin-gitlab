@@ -153,8 +153,23 @@ func eventBusEventSpecs() []eventSpec {
 		textField("file_path", "File", "File a diff comment is on."),
 		intField("line", "Line", "Line a diff comment is on."),
 	)
-	issueFields := withFields(webhookFields, iid, title, confidential)
-	commentFields := withFields(webhookFields, iid, title, confidential, intField("note_id", "Comment ID", ""))
+	issueFields := withFields(webhookFields, iid, title,
+		textField("description", "Description", "Start of the description."),
+		textField("state", "State", "opened or closed."),
+		confidential,
+		intField("author_gitlab_id", "Author GitLab ID", "GitLab user ID of the issue author."),
+		textField("assignees", "Assignees", "Comma-separated GitLab usernames."),
+		labels,
+		intField("milestone_id", "Milestone ID", ""),
+		textField("due_date", "Due date", "YYYY-MM-DD."),
+		intField("weight", "Weight", ""),
+	)
+	issueCommentFields := withFields(webhookFields, iid, title,
+		textField("state", "State", "State of the issue."),
+		confidential,
+		labels,
+	)
+	issueCommentFields = withFields(issueCommentFields, noteFields...)
 	refField := textField("ref", "Ref", "Branch or tag name.")
 	tagFields := withFields(webhookFields, refField)
 	pipelineFields := withFields(webhookFields,
@@ -189,7 +204,7 @@ func eventBusEventSpecs() []eventSpec {
 		{eventIssueOpened, groupIssues, "Issue opened", "An issue was opened.", issueFields},
 		{eventIssueClosed, groupIssues, "Issue closed", "An issue was closed.", issueFields},
 		{eventIssueReopened, groupIssues, "Issue reopened", "A closed issue was reopened.", issueFields},
-		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", commentFields},
+		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", issueCommentFields},
 		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", mergeRequestCommentFields},
 		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", withFields(webhookFields, refField, intField("commit_count", "Commit count", ""))},
 		{eventTagCreated, groupRepository, "Tag created", "A tag was pushed.", tagFields},
@@ -376,8 +391,7 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		setProject(e.Project.ID, e.Project.PathWithNamespace, e.Project.WebURL, e.Project.Visibility)
 		setText(payload, "url", e.ObjectAttributes.URL)
 		setEventUser(payload, e.User)
-		payload["iid"] = events.Int(int64(e.ObjectAttributes.IID))
-		setText(payload, "title", e.ObjectAttributes.Title)
+		setIssueAttributes(payload, e)
 
 	case *gitlabLib.IssueCommentEvent:
 		name = eventIssueCommentCreated
@@ -391,7 +405,9 @@ func webhookEventPayload(event any, private bool, visibilityLevel *int) (name st
 		}
 		payload["iid"] = events.Int(int64(e.Issue.IID))
 		setText(payload, "title", e.Issue.Title)
-		payload["note_id"] = events.Int(int64(e.ObjectAttributes.ID))
+		setText(payload, "state", e.Issue.State)
+		setList(payload, "labels", labelTitles(e.Issue.Labels))
+		setNote(payload, e.ObjectAttributes.ID, e.ObjectAttributes.Note, e.ObjectAttributes.DiscussionID)
 
 	case *gitlabLib.MergeCommentEvent:
 		name = eventMergeRequestCommentCreated
@@ -521,6 +537,32 @@ func setMergeRequestAttributes(payload events.Fields, e *gitlabLib.MergeEvent) {
 		setInt(payload, "head_pipeline_id", *attrs.HeadPipelineID)
 	}
 	payload["blocking_discussions_resolved"] = events.Bool(attrs.BlockingDiscussionsResolved)
+}
+
+func setIssueAttributes(payload events.Fields, e *gitlabLib.IssueEvent) {
+	attrs := e.ObjectAttributes
+	payload["iid"] = events.Int(int64(attrs.IID))
+	setText(payload, "title", attrs.Title)
+	setText(payload, "description", attrs.Description)
+	setText(payload, "state", attrs.State)
+	setInt(payload, "author_gitlab_id", attrs.AuthorID)
+	if e.Assignees != nil {
+		names := make([]string, 0, len(*e.Assignees))
+		for _, u := range *e.Assignees {
+			names = append(names, u.Username)
+		}
+		setList(payload, "assignees", names)
+	}
+	labels := e.Labels
+	if len(labels) == 0 {
+		labels = attrs.Labels
+	}
+	setList(payload, "labels", labelTitles(labels))
+	setInt(payload, "milestone_id", attrs.MilestoneID)
+	if attrs.DueDate != nil {
+		setText(payload, "due_date", attrs.DueDate.String())
+	}
+	setInt(payload, "weight", attrs.Weight)
 }
 
 func setNote(payload events.Fields, id int, note, discussionID string) {
