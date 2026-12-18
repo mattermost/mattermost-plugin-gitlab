@@ -44,7 +44,7 @@ func expectEventBusSupported(api *plugintest.API) {
 }
 
 func expectEventRegistration(api *plugintest.API) {
-	api.On("RegisterEventGroup", mock.MatchedBy(func(g model.EventGroup) bool { return g.Name == eventBusGroupName })).Return(nil)
+	api.On("RegisterEventGroup", mock.AnythingOfType("model.EventGroup")).Return(nil)
 	api.On("RegisterEvent", mock.AnythingOfType("model.EventDescriptor")).Return(nil)
 }
 
@@ -91,6 +91,76 @@ func TestRegisterEventBusRegistersEvents(t *testing.T) {
 	api.AssertNumberOfCalls(t, "RegisterEvent", len(eventBusEventSpecs()))
 }
 
+// eventGroupNames returns the groups that hold events, in palette order.
+func eventGroupNames() []string {
+	used := map[string]bool{}
+	for _, spec := range eventBusEventSpecs() {
+		used[spec.group] = true
+	}
+	var names []string
+	for _, group := range eventBusGroups {
+		if used[group.Name] {
+			names = append(names, group.Name)
+		}
+	}
+	return names
+}
+
+func registeredGroupNames(api *plugintest.API) []string {
+	var names []string
+	for _, call := range api.Calls {
+		if call.Method == "RegisterEventGroup" {
+			names = append(names, call.Arguments.Get(0).(model.EventGroup).Name)
+		}
+	}
+	return names
+}
+
+func TestEventBusGroups(t *testing.T) {
+	names := map[string]bool{}
+	for _, group := range eventBusGroups {
+		assert.NoError(t, group.IsValid())
+		assert.False(t, names[group.Name], "duplicate group %s", group.Name)
+		names[group.Name] = true
+	}
+	for _, spec := range eventBusEventSpecs() {
+		assert.True(t, names[spec.group], "event %s names unknown group %q", spec.name, spec.group)
+	}
+	for _, spec := range NewPlugin().eventBusActionSpecs() {
+		assert.True(t, names[spec.descriptor.Group], "action %s names unknown group %q", spec.descriptor.Type, spec.descriptor.Group)
+	}
+}
+
+func TestRegisterEventBusRegistersOnlyGroupsInUse(t *testing.T) {
+	t.Run("without actions the webhooks group is left out", func(t *testing.T) {
+		p, api := newEventBusTestPlugin(t, &configuration{})
+		expectEventBusSupported(api)
+		expectEventRegistration(api)
+
+		p.activateEventBus()
+
+		assert.Equal(t, eventGroupNames(), registeredGroupNames(api))
+		assert.NotContains(t, registeredGroupNames(api), groupSetup)
+	})
+
+	t.Run("actions add their groups", func(t *testing.T) {
+		p, api := newEventBusTestPlugin(t, &configuration{EventBusTrustedPlugins: "com.mattermost.weave"})
+		expectEventBusSupported(api)
+		expectEventRegistration(api)
+		api.On("RegisterAction", mock.AnythingOfType("model.ActionDescriptor")).Return(nil)
+
+		p.activateEventBus()
+
+		require.Equal(t, eventBusRegistered, p.eventBusStatus())
+		var want []string
+		for _, group := range eventBusGroups {
+			want = append(want, group.Name)
+		}
+		assert.Equal(t, want, registeredGroupNames(api))
+		api.AssertNumberOfCalls(t, "RegisterAction", len(p.eventBusActionSpecs()))
+	})
+}
+
 func TestRegisterEventBusRecoversOnConfigurationChange(t *testing.T) {
 	p, api := newEventBusTestPlugin(t, &configuration{})
 	api.On("ListEventContributions", (*model.EventCatalogOptions)(nil)).Return(nil, nil).Once()
@@ -117,7 +187,7 @@ func TestDeactivateEventBusStopsRegistration(t *testing.T) {
 
 	assert.Equal(t, eventBusInactive, p.eventBusStatus())
 	assert.False(t, p.eventBusReady())
-	api.AssertNumberOfCalls(t, "RegisterEventGroup", 1)
+	api.AssertNumberOfCalls(t, "RegisterEventGroup", len(eventGroupNames()))
 }
 
 func TestEventBusReadyRetriesUnavailableRegistration(t *testing.T) {

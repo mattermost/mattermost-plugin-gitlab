@@ -15,6 +15,30 @@ import (
 	gitlabLib "github.com/xanzy/go-gitlab"
 )
 
+// Groups are the palette headings subscribers browse; event and action names stay unique per plugin.
+const (
+	groupMergeRequests = "merge_requests"
+	groupIssues        = "issues"
+	groupRepository    = "repository"
+	groupCICD          = "ci_cd"
+	groupDeployments   = "deployments"
+	groupAccounts      = "accounts"
+	groupSubscriptions = "subscriptions"
+	groupSetup         = "setup"
+)
+
+// eventBusGroups lists every group in palette order.
+var eventBusGroups = []model.EventGroup{
+	{Name: groupMergeRequests, Label: "Merge requests"},
+	{Name: groupIssues, Label: "Issues"},
+	{Name: groupRepository, Label: "Repository"},
+	{Name: groupCICD, Label: "CI/CD"},
+	{Name: groupDeployments, Label: "Deployments and releases"},
+	{Name: groupAccounts, Label: "Accounts"},
+	{Name: groupSubscriptions, Label: "Channel subscriptions"},
+	{Name: groupSetup, Label: "Webhooks"},
+}
+
 const (
 	eventMergeRequestOpened         = "merge_request_opened"
 	eventMergeRequestClosed         = "merge_request_closed"
@@ -43,6 +67,7 @@ const (
 
 type eventSpec struct {
 	name        string
+	group       string
 	label       string
 	description string
 	fields      []model.EventField
@@ -113,30 +138,30 @@ func eventBusEventSpecs() []eventSpec {
 	}
 
 	return []eventSpec{
-		{eventMergeRequestOpened, "Merge request opened", "A merge request was opened.", mergeRequestFields},
-		{eventMergeRequestClosed, "Merge request closed", "A merge request was closed without merging.", mergeRequestFields},
-		{eventMergeRequestReopened, "Merge request reopened", "A closed merge request was reopened.", mergeRequestFields},
-		{eventMergeRequestMerged, "Merge request merged", "A merge request was merged.", mergeRequestFields},
-		{eventMergeRequestApproved, "Merge request approved", "A merge request was approved.", mergeRequestFields},
-		{eventMergeRequestUnapproved, "Merge request unapproved", "An approval was removed from a merge request.", mergeRequestFields},
-		{eventIssueOpened, "Issue opened", "An issue was opened.", issueFields},
-		{eventIssueClosed, "Issue closed", "An issue was closed.", issueFields},
-		{eventIssueReopened, "Issue reopened", "A closed issue was reopened.", issueFields},
-		{eventIssueCommentCreated, "Issue comment added", "A comment was added to an issue.", commentFields},
-		{eventMergeRequestCommentCreated, "Merge request comment added", "A comment was added to a merge request.", commentFields},
-		{eventPush, "Commits pushed", "Commits were pushed to a branch.", withFields(webhookFields, refField, intField("commit_count", "Commit count", ""))},
-		{eventTagCreated, "Tag created", "A tag was pushed.", tagFields},
-		{eventTagDeleted, "Tag deleted", "A tag was deleted.", tagFields},
-		{eventPipelineSucceeded, "Pipeline succeeded", "A pipeline finished successfully.", pipelineFields},
-		{eventPipelineFailed, "Pipeline failed", "A pipeline failed.", pipelineFields},
-		{eventReleaseCreated, "Release created", "A release was created.", withFields(webhookFields, textField("name", "Name", ""), textField("tag", "Tag", ""))},
-		{eventDeploymentSucceeded, "Deployment succeeded", "A deployment finished successfully.", deploymentFields},
-		{eventDeploymentFailed, "Deployment failed", "A deployment failed.", deploymentFields},
-		{eventUserConnected, "GitLab account connected", "A Mattermost user connected their GitLab account.", userFields},
-		{eventUserDisconnected, "GitLab account disconnected", "A Mattermost user's GitLab account was disconnected.", withFields(userFields,
+		{eventMergeRequestOpened, groupMergeRequests, "Merge request opened", "A merge request was opened.", mergeRequestFields},
+		{eventMergeRequestClosed, groupMergeRequests, "Merge request closed", "A merge request was closed without merging.", mergeRequestFields},
+		{eventMergeRequestReopened, groupMergeRequests, "Merge request reopened", "A closed merge request was reopened.", mergeRequestFields},
+		{eventMergeRequestMerged, groupMergeRequests, "Merge request merged", "A merge request was merged.", mergeRequestFields},
+		{eventMergeRequestApproved, groupMergeRequests, "Merge request approved", "A merge request was approved.", mergeRequestFields},
+		{eventMergeRequestUnapproved, groupMergeRequests, "Merge request unapproved", "An approval was removed from a merge request.", mergeRequestFields},
+		{eventIssueOpened, groupIssues, "Issue opened", "An issue was opened.", issueFields},
+		{eventIssueClosed, groupIssues, "Issue closed", "An issue was closed.", issueFields},
+		{eventIssueReopened, groupIssues, "Issue reopened", "A closed issue was reopened.", issueFields},
+		{eventIssueCommentCreated, groupIssues, "Issue comment added", "A comment was added to an issue.", commentFields},
+		{eventMergeRequestCommentCreated, groupMergeRequests, "Merge request comment added", "A comment was added to a merge request.", commentFields},
+		{eventPush, groupRepository, "Commits pushed", "Commits were pushed to a branch.", withFields(webhookFields, refField, intField("commit_count", "Commit count", ""))},
+		{eventTagCreated, groupRepository, "Tag created", "A tag was pushed.", tagFields},
+		{eventTagDeleted, groupRepository, "Tag deleted", "A tag was deleted.", tagFields},
+		{eventPipelineSucceeded, groupCICD, "Pipeline succeeded", "A pipeline finished successfully.", pipelineFields},
+		{eventPipelineFailed, groupCICD, "Pipeline failed", "A pipeline failed.", pipelineFields},
+		{eventReleaseCreated, groupDeployments, "Release created", "A release was created.", withFields(webhookFields, textField("name", "Name", ""), textField("tag", "Tag", ""))},
+		{eventDeploymentSucceeded, groupDeployments, "Deployment succeeded", "A deployment finished successfully.", deploymentFields},
+		{eventDeploymentFailed, groupDeployments, "Deployment failed", "A deployment failed.", deploymentFields},
+		{eventUserConnected, groupAccounts, "GitLab account connected", "A Mattermost user connected their GitLab account.", userFields},
+		{eventUserDisconnected, groupAccounts, "GitLab account disconnected", "A Mattermost user's GitLab account was disconnected.", withFields(userFields,
 			textField("reason", "Reason", "user, revoked, deactivated or forced."))},
-		{eventSubscriptionCreated, "Channel subscription created", "A channel subscribed to a GitLab project or group.", subscriptionFields},
-		{eventSubscriptionDeleted, "Channel subscription deleted", "A channel unsubscribed from a GitLab project or group.", subscriptionFields},
+		{eventSubscriptionCreated, groupSubscriptions, "Channel subscription created", "A channel subscribed to a GitLab project or group.", subscriptionFields},
+		{eventSubscriptionDeleted, groupSubscriptions, "Channel subscription deleted", "A channel unsubscribed from a GitLab project or group.", subscriptionFields},
 	}
 }
 
@@ -155,7 +180,7 @@ func eventBusEventDescriptors(config *configuration) []model.EventDescriptor {
 	for _, spec := range specs {
 		descriptors = append(descriptors, model.EventDescriptor{
 			Name:               spec.name,
-			Group:              eventBusGroupName,
+			Group:              spec.group,
 			Label:              spec.label,
 			Description:        spec.description,
 			Version:            1,

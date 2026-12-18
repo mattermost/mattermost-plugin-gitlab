@@ -165,7 +165,7 @@ func newActionTestPlugin(t *testing.T, gitlabURL string, configure func(*configu
 	p.client = pluginapi.NewClient(api, nil)
 	p.configuration = config
 	p.gitlabClient = gitlab.New(config.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed)
-	require.NoError(t, p.registerEventBusActions(config))
+	require.NoError(t, p.registerEventBusActions(p.eventBusActions(config)))
 	return p, api
 }
 
@@ -206,7 +206,6 @@ func TestEventBusActionDescriptorsAreValid(t *testing.T) {
 	p := NewPlugin()
 	for _, spec := range p.eventBusActionSpecs() {
 		descriptor := spec.descriptor
-		descriptor.Group = eventBusGroupName
 		descriptor.Version = 1
 		descriptor.AllowedCallers = []string{testActionCaller}
 		assert.NoError(t, descriptor.Validate(), descriptor.Type)
@@ -226,7 +225,7 @@ func TestRegisterEventBusActions(t *testing.T) {
 				continue
 			}
 			descriptor := call.Arguments.Get(0).(model.ActionDescriptor)
-			assert.Equal(t, eventBusGroupName, descriptor.Group)
+			assert.NotEmpty(t, descriptor.Group)
 			assert.Equal(t, []string{"com.mattermost.weave", "com.example.other"}, descriptor.AllowedCallers)
 		}
 	})
@@ -234,7 +233,7 @@ func TestRegisterEventBusActions(t *testing.T) {
 	t.Run("registers nothing when no plugin is trusted", func(t *testing.T) {
 		p, api := newEventBusTestPlugin(t, &configuration{})
 
-		require.NoError(t, p.registerEventBusActions(p.getConfiguration()))
+		assert.Empty(t, p.eventBusActions(p.getConfiguration()))
 
 		api.AssertNotCalled(t, "RegisterAction", mock.Anything)
 	})

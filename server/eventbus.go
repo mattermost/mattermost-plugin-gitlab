@@ -13,12 +13,8 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 )
 
-const (
-	eventBusGroupName = "gitlab"
-
-	// eventBusRetryInterval is how often the emit path may retry a failed registration.
-	eventBusRetryInterval = 5 * time.Minute
-)
+// eventBusRetryInterval is how often the emit path may retry a failed registration.
+const eventBusRetryInterval = 5 * time.Minute
 
 type eventBusStatus int32
 
@@ -141,18 +137,32 @@ func (p *Plugin) registerEventBusLocked() {
 }
 
 func (p *Plugin) registerEventBusContributions(config *configuration) error {
-	if err := p.client.Events.RegisterGroup(model.EventGroup{
-		Name:  eventBusGroupName,
-		Label: "GitLab",
-	}); err != nil {
-		return err
+	descriptors := eventBusEventDescriptors(config)
+	actionSpecs := p.eventBusActions(config)
+
+	// An empty group would show as a bare heading, so only groups with contributions are registered.
+	used := map[string]bool{}
+	for _, descriptor := range descriptors {
+		used[descriptor.Group] = true
 	}
-	for _, descriptor := range eventBusEventDescriptors(config) {
+	for _, spec := range actionSpecs {
+		used[spec.descriptor.Group] = true
+	}
+	for _, group := range eventBusGroups {
+		if !used[group.Name] {
+			continue
+		}
+		if err := p.client.Events.RegisterGroup(group); err != nil {
+			return err
+		}
+	}
+
+	for _, descriptor := range descriptors {
 		if err := p.client.Events.Register(descriptor); err != nil {
 			return err
 		}
 	}
-	return p.registerEventBusActions(config)
+	return p.registerEventBusActions(actionSpecs)
 }
 
 // eventBusReady reports whether events can be emitted. While unavailable it retries the

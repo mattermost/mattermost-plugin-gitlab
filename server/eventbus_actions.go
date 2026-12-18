@@ -91,18 +91,24 @@ func (p *Plugin) OnActionCall(c *plugin.Context, call *model.ActionCall) (*model
 	return p.client.Actions.ServeActionCall(c, call)
 }
 
-func (p *Plugin) registerEventBusActions(config *configuration) error {
+// eventBusActions returns the actions to register, limited to the trusted plugins.
+func (p *Plugin) eventBusActions(config *configuration) []actionSpec {
 	trusted := config.TrustedEventBusPlugins()
 	// An action without allowed callers is open to every plugin.
 	if len(trusted) == 0 {
 		return nil
 	}
-	for _, spec := range p.eventBusActionSpecs() {
-		descriptor := spec.descriptor
-		descriptor.Group = eventBusGroupName
-		descriptor.Version = 1
-		descriptor.AllowedCallers = trusted
-		if err := p.client.Actions.Register(descriptor, p.actionHandler(spec)); err != nil {
+	specs := p.eventBusActionSpecs()
+	for i := range specs {
+		specs[i].descriptor.Version = 1
+		specs[i].descriptor.AllowedCallers = trusted
+	}
+	return specs
+}
+
+func (p *Plugin) registerEventBusActions(specs []actionSpec) error {
+	for _, spec := range specs {
+		if err := p.client.Actions.Register(spec.descriptor, p.actionHandler(spec)); err != nil {
 			return err
 		}
 	}
@@ -234,6 +240,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionGetIssue,
+				Group:       groupIssues,
 				Label:       "Get issue",
 				Description: "Fetch a GitLab issue, including its description.",
 				Fields:      []model.EventField{projectField, iidField},
@@ -257,6 +264,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionGetMergeRequest,
+				Group:       groupMergeRequests,
 				Label:       "Get merge request",
 				Description: "Fetch a GitLab merge request, including its description.",
 				Fields:      []model.EventField{projectField, iidField},
@@ -282,6 +290,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionCreateIssue,
+				Group:       groupIssues,
 				Label:       "Create issue",
 				Description: "Open a GitLab issue.",
 				Fields: []model.EventField{
@@ -302,6 +311,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionUpdateIssue,
+				Group:       groupIssues,
 				Label:       "Update issue",
 				Description: "Change a GitLab issue's title, description or labels, or close or reopen it. Omitted fields are left unchanged.",
 				Fields: []model.EventField{
@@ -322,6 +332,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionAddComment,
+				Group:       groupIssues,
 				Label:       "Add comment",
 				Description: "Comment on a GitLab issue or merge request.",
 				Fields: []model.EventField{
@@ -340,6 +351,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionGetWebhookStatus,
+				Group:       groupSetup,
 				Label:       "Get webhook status",
 				Description: "Check whether a GitLab project or group sends webhooks to this Mattermost server, which GitLab events need.",
 				Fields:      []model.EventField{namespaceField},
@@ -356,6 +368,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionCreateWebhook,
+				Group:       groupSetup,
 				Label:       "Create webhook",
 				Description: "Create a webhook in a GitLab project or group that sends every event to this Mattermost server. Requires a system admin with a connected GitLab account.",
 				Fields:      []model.EventField{namespaceField},
@@ -370,6 +383,7 @@ func (p *Plugin) eventBusActionSpecs() []actionSpec {
 		{
 			descriptor: model.ActionDescriptor{
 				Type:        actionTriggerPipeline,
+				Group:       groupCICD,
 				Label:       "Run pipeline",
 				Description: "Run a GitLab CI pipeline for a branch or tag.",
 				Fields: []model.EventField{
