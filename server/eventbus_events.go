@@ -120,6 +120,7 @@ func eventBusEventSpecs() []eventSpec {
 		textField("actor_gitlab_username", "Actor GitLab username", "GitLab user who caused the event."),
 		textField("actor_name", "Actor name", "Display name of the GitLab user who caused the event."),
 		idField("actor_user_id", "Actor user ID", "Mattermost user connected to the actor's GitLab account, when there is one."),
+		boolField("from_automation", "From automation", "True when a GitLab plugin action made this change in the last few minutes."),
 	}
 	iid := intField("iid", "Number", "Number of the issue or merge request within the project.")
 	title := textField("title", "Title", "")
@@ -413,6 +414,7 @@ func (p *Plugin) emitWebhookEvent(event any, private bool, visibilityLevel *int)
 	}
 	for _, e := range mapped {
 		setID(e.payload, "actor_user_id", actorUserID)
+		e.payload["from_automation"] = events.Bool(e.origin != "" && p.isAutomationEcho(e.name, e.payload.Text("project"), e.origin))
 		for key, username := range e.users {
 			setID(e.payload, key, p.getGitlabToUserIDMapping(username))
 		}
@@ -421,11 +423,12 @@ func (p *Plugin) emitWebhookEvent(event any, private bool, visibilityLevel *int)
 }
 
 // busEvent is one event mapped from a webhook. users maps payload keys for Mattermost user IDs
-// to the GitLab usernames they are looked up from.
+// to the GitLab usernames they are looked up from. origin is set for changes an action can make.
 type busEvent struct {
 	name    string
 	payload events.Fields
 	users   map[string]string
+	origin  string
 }
 
 // webhookEvents maps a parsed GitLab webhook to its events: the main one, followed by one per
@@ -437,35 +440,58 @@ func webhookEvents(event any, private bool, visibilityLevel *int) ([]busEvent, b
 	}
 	var mapped []busEvent
 	if name != "" {
-		mapped = append(mapped, busEvent{name: name, payload: payload})
+		mapped = append(mapped, busEvent{name: name, payload: payload, origin: webhookOrigin(event)})
 	}
 	return append(mapped, changeEvents(event, payload)...), confidential
+}
+
+func webhookOrigin(event any) string {
+	switch e := event.(type) {
+	case *gitlabLib.IssueEvent:
+		return iidOrigin(e.ObjectAttributes.IID)
+	case *gitlabLib.IssueCommentEvent:
+		return noteOrigin(e.ObjectAttributes.ID)
+	case *gitlabLib.MergeCommentEvent:
+		return noteOrigin(e.ObjectAttributes.ID)
+	case *gitlabLib.PipelineEvent:
+		return pipelineOrigin(e.ObjectAttributes.ID)
+	}
+	return ""
 }
 
 // changeEvents derives events from what a webhook added or removed: branches, and the reviewers,
 // assignees and labels of merge requests and issues. An opened item's all count as added.
 func changeEvents(event any, base events.Fields) []busEvent {
 	var mapped []busEvent
-	add := func(name string, extra events.Fields, users map[string]string) {
+	add := func(name string, extra events.Fields, users map[string]string, origin string) {
 		payload := maps.Clone(base)
 		maps.Copy(payload, extra)
-		mapped = append(mapped, busEvent{name: name, payload: payload, users: users})
+		mapped = append(mapped, busEvent{name: name, payload: payload, users: users, origin: origin})
 	}
-	addUsers := func(name, role string, users []*gitlabLib.EventUser) {
+	// origin is nil for changes no action makes.
+	addUsers := func(name, role string, users []*gitlabLib.EventUser, origin func(string) string) {
 		for _, u := range users {
 			if u == nil || u.Username == "" {
 				continue
 			}
 			extra := events.Fields{}
 			setText(extra, role+"_gitlab_username", u.Username)
-			add(name, extra, map[string]string{role + "_user_id": u.Username})
+			var originID string
+			if origin != nil {
+				originID = origin(u.Username)
+			}
+			add(name, extra, map[string]string{role + "_user_id": u.Username}, originID)
 		}
 	}
-	addLabels := func(name string, labels []*gitlabLib.EventLabel) {
+	addLabels := func(name string, labels []*gitlabLib.EventLabel, origin func(string) string) {
 		for _, title := range labelTitles(labels) {
 			extra := events.Fields{}
 			setText(extra, "label", title)
-			add(name, extra, nil)
+			var originID string
+			if origin != nil {
+				originID = origin(title)
+			}
+			add(name, extra, nil, originID)
 		}
 	}
 
@@ -490,20 +516,23 @@ func changeEvents(event any, base events.Fields) []busEvent {
 	case *gitlabLib.MergeEvent:
 		changes := e.Changes
 		if e.ObjectAttributes.Action == "open" {
-			addUsers(eventMergeRequestReviewRequest, "reviewer", e.Reviewers)
-			addUsers(eventMergeRequestAssigned, "assignee", e.Assignees)
-			addLabels(eventMergeRequestLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels))
+			addUsers(eventMergeRequestReviewRequest, "reviewer", e.Reviewers, nil)
+			addUsers(eventMergeRequestAssigned, "assignee", e.Assignees, nil)
+			addLabels(eventMergeRequestLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels), nil)
 			break
 		}
 		if changes.Draft.Previous && !changes.Draft.Current {
-			add(eventMergeRequestReadyForReview, nil, nil)
+			add(eventMergeRequestReadyForReview, nil, nil, "")
 		}
-		addUsers(eventMergeRequestReviewRequest, "reviewer", addedUsers(changes.Reviewers.Previous, changes.Reviewers.Current))
-		addUsers(eventMergeRequestAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current))
-		addLabels(eventMergeRequestLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current))
+		addUsers(eventMergeRequestReviewRequest, "reviewer", addedUsers(changes.Reviewers.Previous, changes.Reviewers.Current), nil)
+		addUsers(eventMergeRequestAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current), nil)
+		addLabels(eventMergeRequestLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current), nil)
 
 	case *gitlabLib.IssueEvent:
 		changes := e.Changes
+		iid := e.ObjectAttributes.IID
+		assigneeOriginOf := func(username string) string { return assigneeOrigin(iid, username) }
+		labelOriginOf := func(label string) string { return labelOrigin(iid, label) }
 		if e.ObjectAttributes.Action == "open" {
 			var assignees []*gitlabLib.EventUser
 			if e.Assignees != nil {
@@ -511,12 +540,12 @@ func changeEvents(event any, base events.Fields) []busEvent {
 					assignees = append(assignees, &(*e.Assignees)[i])
 				}
 			}
-			addUsers(eventIssueAssigned, "assignee", assignees)
-			addLabels(eventIssueLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels))
+			addUsers(eventIssueAssigned, "assignee", assignees, assigneeOriginOf)
+			addLabels(eventIssueLabeled, firstNonEmpty(e.Labels, e.ObjectAttributes.Labels), labelOriginOf)
 			break
 		}
-		addUsers(eventIssueAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current))
-		addLabels(eventIssueLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current))
+		addUsers(eventIssueAssigned, "assignee", addedUsers(changes.Assignees.Previous, changes.Assignees.Current), assigneeOriginOf)
+		addLabels(eventIssueLabeled, addedLabels(changes.Labels.Previous, changes.Labels.Current), labelOriginOf)
 	}
 	return mapped
 }

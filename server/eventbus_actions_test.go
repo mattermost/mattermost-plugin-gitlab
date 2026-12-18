@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -170,6 +171,7 @@ func newActionTestPlugin(t *testing.T, gitlabURL string, configure func(*configu
 	storeTestConnection(t, api, testServiceUserID)
 	expectEventBusSupported(api)
 	api.On("RegisterAction", mock.AnythingOfType("model.ActionDescriptor")).Return(nil)
+	api.On("KVSetWithOptions", mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, automationMarkerPrefix) }), []byte{1}, mock.Anything).Return(true, nil).Maybe()
 
 	p := NewPlugin()
 	p.SetAPI(api)
@@ -178,6 +180,17 @@ func newActionTestPlugin(t *testing.T, gitlabURL string, configure func(*configu
 	p.gitlabClient = gitlab.New(config.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed)
 	require.NoError(t, p.registerEventBusActions(p.eventBusActions(config)))
 	return p, api
+}
+
+// markerTTL returns how long the action's automation marker for the event lasts, or 0 if none was set.
+func markerTTL(api *plugintest.API, event, originID string) time.Duration {
+	key := automationMarkerKey(event, testActionProject, originID)
+	for _, call := range api.Calls {
+		if call.Method == "KVSetWithOptions" && call.Arguments.String(0) == key {
+			return time.Duration(call.Arguments.Get(2).(model.PluginKVSetOptions).ExpireInSeconds) * time.Second
+		}
+	}
+	return 0
 }
 
 func originCall(action string, fields map[string]model.EventValue) *model.ActionCall {
@@ -430,7 +443,7 @@ func TestActionInputValidation(t *testing.T) {
 
 func TestWriteActions(t *testing.T) {
 	fake, server := newFakeActionGitLab(t)
-	p, _ := newActionTestPlugin(t, server.URL, nil)
+	p, api := newActionTestPlugin(t, server.URL, nil)
 
 	created, err := p.OnActionCall(nil, originCall(actionCreateIssue, map[string]model.EventValue{
 		"project":            model.EventTextValue(testActionProject),
@@ -444,6 +457,9 @@ func TestWriteActions(t *testing.T) {
 	assertResultsDeclared(t, actionCreateIssue, created.Fields)
 	assert.Equal(t, []any{float64(7)}, fake.bodies["POST /issues"]["assignee_ids"])
 	assert.Equal(t, "bug,ui", fake.bodies["POST /issues"]["labels"])
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventIssueOpened, iidOrigin(12)))
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventIssueLabeled, labelOrigin(12, "bug")))
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventIssueAssigned, assigneeOrigin(12, "alice")))
 
 	updated, err := p.OnActionCall(nil, originCall(actionUpdateIssue, map[string]model.EventValue{
 		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "state_event": model.EventTextValue("close"),
@@ -453,6 +469,8 @@ func TestWriteActions(t *testing.T) {
 	assert.Equal(t, "bug", updated.Fields["labels"].Text)
 	assertResultsDeclared(t, actionUpdateIssue, updated.Fields)
 	assert.Equal(t, map[string]any{"state_event": "close"}, fake.bodies["PUT /issues/12"])
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventIssueClosed, iidOrigin(12)))
+	assert.Zero(t, markerTTL(api, eventIssueReopened, iidOrigin(12)))
 
 	comment, err := p.OnActionCall(nil, originCall(actionAddIssueComment, map[string]model.EventValue{
 		"project": model.EventTextValue(testActionProject), "iid": model.EventIntValue(12), "body": model.EventTextareaValue("Looking into it"),
@@ -460,6 +478,7 @@ func TestWriteActions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(77), comment.Fields["note_id"].Int)
 	assert.Equal(t, "Looking into it", comment.Fields["body"].Text)
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventIssueCommentCreated, noteOrigin(77)))
 	assertResultsDeclared(t, actionAddIssueComment, comment.Fields)
 
 	mrComment, err := p.OnActionCall(nil, originCall(actionAddMRComment, map[string]model.EventValue{
@@ -467,6 +486,7 @@ func TestWriteActions(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	assert.Equal(t, int64(78), mrComment.Fields["note_id"].Int)
+	assert.Equal(t, automationMarkerTTL, markerTTL(api, eventMergeRequestCommentCreated, noteOrigin(78)))
 	assert.Equal(t, map[string]any{"body": "LGTM"}, fake.bodies["POST /merge_requests/3/notes"])
 	assert.False(t, fake.did("GET /merge_requests/3"), "merge request comments skip the confidential check")
 }
@@ -587,7 +607,7 @@ func TestCreateWebhookAction(t *testing.T) {
 
 func TestTriggerPipelineAction(t *testing.T) {
 	fake, server := newFakeActionGitLab(t)
-	p, _ := newActionTestPlugin(t, server.URL, nil)
+	p, api := newActionTestPlugin(t, server.URL, nil)
 
 	result, err := p.OnActionCall(nil, originCall(actionTriggerPipeline, map[string]model.EventValue{
 		"project": model.EventTextValue(testActionProject), "ref": model.EventTextValue("main"),
@@ -600,4 +620,6 @@ func TestTriggerPipelineAction(t *testing.T) {
 	assert.Equal(t, "deadbeef", result.Fields["sha"].Text)
 	assertResultsDeclared(t, actionTriggerPipeline, result.Fields)
 	assert.True(t, fake.did("POST /pipeline"))
+	assert.Equal(t, pipelineMarkerTTL, markerTTL(api, eventPipelineSucceeded, pipelineOrigin(5)))
+	assert.Equal(t, pipelineMarkerTTL, markerTTL(api, eventPipelineFailed, pipelineOrigin(5)))
 }

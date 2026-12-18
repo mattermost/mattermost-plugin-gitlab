@@ -603,6 +603,13 @@ func (p *Plugin) runCreateIssue(ctx context.Context, _ *actions.Context, actor *
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
+	p.markAutomation(projectPath, iidOrigin(issue.IID), automationMarkerTTL, eventIssueOpened)
+	p.markAddedLabels(projectPath, issue, nil)
+	for _, assignee := range issue.Assignees {
+		if assignee != nil {
+			p.markAutomation(projectPath, assigneeOrigin(issue.IID, assignee.Username), automationMarkerTTL, eventIssueAssigned)
+		}
+	}
 	return issueResults(issue), nil
 }
 
@@ -676,7 +683,23 @@ func (p *Plugin) runUpdateIssue(ctx context.Context, _ *actions.Context, actor *
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
+	if input.StateEvent != nil {
+		event := eventIssueClosed
+		if *input.StateEvent == "reopen" {
+			event = eventIssueReopened
+		}
+		p.markAutomation(projectPath, iidOrigin(issue.IID), automationMarkerTTL, event)
+	}
+	p.markAddedLabels(projectPath, issue, existing.Labels)
 	return issueResults(issue), nil
+}
+
+func (p *Plugin) markAddedLabels(projectPath string, issue *internGitlab.Issue, previous []string) {
+	for _, label := range issue.Labels {
+		if !slices.ContainsFunc(previous, func(l string) bool { return strings.EqualFold(l, label) }) {
+			p.markAutomation(projectPath, labelOrigin(issue.IID, label), automationMarkerTTL, eventIssueLabeled)
+		}
+	}
 }
 
 // commentRunner comments on an issue or a merge request, as targetType names.
@@ -720,6 +743,11 @@ func (p *Plugin) runAddComment(ctx context.Context, actor *actionActor, targetTy
 	if err != nil {
 		return nil, gitlabActionError(err)
 	}
+	event := eventIssueCommentCreated
+	if targetType == "merge_request" {
+		event = eventMergeRequestCommentCreated
+	}
+	p.markAutomation(projectPath, noteOrigin(out.NoteID), automationMarkerTTL, event)
 	result := actions.Fields{
 		"note_id": actions.Int(int64(out.NoteID)),
 		"body":    actions.Textarea(out.Body),
@@ -844,6 +872,7 @@ func (p *Plugin) runTriggerPipeline(ctx context.Context, _ *actions.Context, act
 	if pipeline == nil {
 		return nil, actionError(http.StatusBadGateway, "gitlab_failed", "GitLab did not return the pipeline", nil)
 	}
+	p.markAutomation(projectPath, pipelineOrigin(pipeline.PipelineID), pipelineMarkerTTL, eventPipelineSucceeded, eventPipelineFailed)
 	result := actions.Fields{"pipeline_id": actions.Int(int64(pipeline.PipelineID))}
 	setResultText(result, "status", pipeline.Status)
 	setResultText(result, "ref", pipeline.Ref)

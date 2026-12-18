@@ -456,10 +456,15 @@ func TestSetTextTruncatesToEventLimit(t *testing.T) {
 func newRegisteredEventBusPlugin(t *testing.T, config *configuration) (*Plugin, *plugintest.API) {
 	t.Helper()
 	p, api := newEventBusTestPlugin(t, config)
+	markRegistered(p, config)
+	api.On("KVGet", mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, automationMarkerPrefix) })).Return(nil, nil).Maybe()
+	return p, api
+}
+
+func markRegistered(p *Plugin, config *configuration) {
 	p.bus.activated.Store(true)
 	p.bus.status.Store(int32(eventBusRegistered))
 	p.bus.privateRegistered.Store(config.EnablePrivateRepo)
-	return p, api
 }
 
 const pushWebhookBody = `{"object_kind": "push", "ref": "refs/heads/main", "user_username": "alice", "total_commits_count": 1, ` + testProjectJSON + `}`
@@ -504,6 +509,26 @@ func TestEmitWebhookEventResolvesEachDerivedEvent(t *testing.T) {
 		"object_attributes": {"action": "update", "iid": 7}, "changes": {"draft": {"previous": true, "current": false},
 		"reviewers": {"previous": [], "current": [{"username": "bob"}]}}}`
 	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeMergeRequest, body), false, nil)
+}
+
+func TestEmitWebhookEventFlagsActionEchoes(t *testing.T) {
+	config := &configuration{}
+	p, api := newEventBusTestPlugin(t, config)
+	markRegistered(p, config)
+	api.On("KVGet", "alice"+GitlabUsernameKey).Return(nil, nil)
+	api.On("KVGet", automationMarkerKey(eventIssueOpened, "Group/Project", iidOrigin(12))).Return([]byte{1}, nil)
+	api.On("KVGet", automationMarkerKey(eventIssueLabeled, "group/project", labelOrigin(12, "BUG"))).Return(nil, nil)
+	api.On("EmitEvent", eventIssueOpened, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
+		return payload["from_automation"].Bool
+	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
+	api.On("EmitEvent", eventIssueLabeled, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
+		v, ok := payload["from_automation"]
+		return ok && !v.Bool
+	}), model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
+
+	body := `{"object_kind": "issue", "user": {"username": "alice"}, ` + testProjectJSON + `,
+		"object_attributes": {"action": "open", "iid": 12}, "labels": [{"title": "bug"}]}`
+	p.emitWebhookEvent(parseTestWebhook(t, gitlabLib.EventTypeIssue, body), false, nil)
 }
 
 func TestEmitWebhookEventLeavesOutUnmappedActor(t *testing.T) {
