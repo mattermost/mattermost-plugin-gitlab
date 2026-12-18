@@ -78,27 +78,19 @@ func TestCheckConfigured(t *testing.T) {
 }
 
 func TestGetConnectedIncludesLeftSidebarSetting(t *testing.T) {
-	enabled := true
-	disabled := false
-
 	for _, testCase := range []struct {
 		description       string
-		enableLeftSidebar *bool
+		enableLeftSidebar bool
 		expected          bool
 	}{
 		{
-			description:       "defaults to enabled when the setting is absent",
-			enableLeftSidebar: nil,
-			expected:          true,
-		},
-		{
 			description:       "enabled",
-			enableLeftSidebar: &enabled,
+			enableLeftSidebar: true,
 			expected:          true,
 		},
 		{
 			description:       "disabled",
-			enableLeftSidebar: &disabled,
+			enableLeftSidebar: false,
 			expected:          false,
 		},
 	} {

@@ -36,7 +36,7 @@ type configuration struct {
 	WebhookSecret           string `json:"webhooksecret"`
 	EncryptionKey           string `json:"encryptionkey"`
 	GitlabGroup             string `json:"gitlabgroup"`
-	EnableLeftSidebar       *bool  `json:"enableleftsidebar"`
+	EnableLeftSidebar       bool   `json:"enableleftsidebar"`
 	EnablePrivateRepo       bool   `json:"enableprivaterepo"`
 	// EnableNotify is the opt-in for CI notify posts. It stays off so an upgrade
 	// does not start accepting those posts until an admin turns it on.
@@ -55,10 +55,6 @@ type configuration struct {
 // your configuration has reference types.
 func (c *configuration) Clone() *configuration {
 	clone := *c
-	if c.EnableLeftSidebar != nil {
-		enableLeftSidebar := *c.EnableLeftSidebar
-		clone.EnableLeftSidebar = &enableLeftSidebar
-	}
 	return &clone
 }
 
@@ -115,10 +111,6 @@ func (c *configuration) sanitize() {
 	c.GitlabGroup = strings.TrimSpace(c.GitlabGroup)
 	c.GitlabOAuthClientID = strings.TrimSpace(c.GitlabOAuthClientID)
 	c.GitlabOAuthClientSecret = strings.TrimSpace(c.GitlabOAuthClientSecret)
-}
-
-func (c *configuration) IsLeftSidebarEnabled() bool {
-	return c.EnableLeftSidebar == nil || *c.EnableLeftSidebar
 }
 
 func (c *configuration) IsOAuthConfigured() bool {

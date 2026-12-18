@@ -623,7 +623,7 @@ func (p *Plugin) getConnected(c *Context, w http.ResponseWriter, r *http.Request
 
 	resp := &ConnectedResponse{
 		Connected:         false,
-		EnableLeftSidebar: config.IsLeftSidebarEnabled(),
+		EnableLeftSidebar: config.EnableLeftSidebar,
 		GitlabURL:         effective.GitlabURL,
 		Organization:      config.GitlabGroup,
 	}
