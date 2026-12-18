@@ -570,7 +570,7 @@ func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, 
 
 type ConnectedResponse struct {
 	Connected         bool                 `json:"connected"`
-	EnableLeftSidebar bool                 `json:"enable_left_sidebar"`
+	EnableLeftSidebar bool                 `json:"left_sidebar_enabled"`
 	GitlabUsername    string               `json:"gitlab_username"`
 	GitlabClientID    string               `json:"gitlab_client_id"`
 	GitlabURL         string               `json:"gitlab_url,omitempty"`

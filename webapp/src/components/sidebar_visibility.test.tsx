@@ -32,7 +32,7 @@ function renderWithPluginState(component: React.ReactElement, enableLeftSidebar:
         type: ActionTypes.RECEIVED_CONNECTED,
         data: {
             connected: true,
-            enable_left_sidebar: enableLeftSidebar,
+            left_sidebar_enabled: enableLeftSidebar,
             gitlab_url: '',
             organization: '',
             gitlab_username: '',

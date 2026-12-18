@@ -127,7 +127,7 @@ func TestGetConnectedIncludesLeftSidebarSetting(t *testing.T) {
 
 			var response map[string]any
 			require.NoError(t, json.NewDecoder(result.Body).Decode(&response))
-			assert.Equal(t, testCase.expected, response["enable_left_sidebar"])
+			assert.Equal(t, testCase.expected, response["left_sidebar_enabled"])
 		})
 	}
 }

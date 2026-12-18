@@ -34,8 +34,8 @@ const gitlabURL: Reducer<string, {type: string, data: ConnectedData}> = (state =
 const enableLeftSidebar: Reducer<boolean, {type: string, data: ConnectedData}> = (state = true, action) => {
     switch (action.type) {
     case ActionTypes.RECEIVED_CONNECTED:
-        if (typeof action.data.enable_left_sidebar === 'boolean') {
-            return action.data.enable_left_sidebar;
+        if (typeof action.data.left_sidebar_enabled === 'boolean') {
+            return action.data.left_sidebar_enabled;
         }
         return state;
     default:
