@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gitlabLib "github.com/xanzy/go-gitlab"
 
+	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
 	"github.com/mattermost/mattermost-plugin-gitlab/server/webhook"
 )
 
@@ -415,7 +416,7 @@ func TestEmitEventOriginUser(t *testing.T) {
 		p, api := newRegisteredEventBusPlugin(t, &configuration{})
 		api.On("EmitEvent", eventUserConnected, mock.Anything, model.EventCause(""), origin).Return(&model.EmitResult{}, nil).Once()
 
-		p.emitUserConnected(userID, "alice")
+		p.emitUserConnected(userID, &gitlab.UserInfo{GitlabUsername: "alice"})
 	})
 
 	t.Run("retried once without it when refused", func(t *testing.T) {
@@ -423,7 +424,7 @@ func TestEmitEventOriginUser(t *testing.T) {
 		api.On("EmitEvent", eventUserConnected, mock.Anything, model.EventCause(""), origin).Return(nil, model.ErrActingUserNotAllowed).Once()
 		api.On("EmitEvent", eventUserConnected, mock.Anything, model.EventCause(""), (*model.EmitOptions)(nil)).Return(&model.EmitResult{}, nil).Once()
 
-		p.emitUserConnected(userID, "alice")
+		p.emitUserConnected(userID, &gitlab.UserInfo{GitlabUsername: "alice"})
 
 		assert.Equal(t, eventBusRegistered, p.eventBusStatus())
 	})
@@ -458,18 +459,20 @@ func TestEmitUserDisconnectedPayload(t *testing.T) {
 	userID := model.NewId()
 	api.On("EmitEvent", eventUserDisconnected, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
 		_, err := model.ValidateEventPayload(eventSpecFields(t, eventUserDisconnected), payload)
-		return err == nil && payload["reason"].Text == disconnectReasonRevoked && payload["user_id"].Text == userID
+		return err == nil && payload["reason"].Text == disconnectReasonRevoked && payload["user_id"].Text == userID &&
+			payload["gitlab_username"].Text == "alice" && payload["gitlab_user_id"].Int == 42
 	}), model.EventCause(""), &model.EmitOptions{OriginUserID: userID}).Return(&model.EmitResult{}, nil).Once()
 
-	p.emitUserDisconnected(userID, "alice", disconnectReasonRevoked)
+	p.emitUserDisconnected(userID, &gitlab.UserInfo{GitlabUsername: "alice", GitlabUserID: 42}, disconnectReasonRevoked)
 }
 
 func TestEmitSubscriptionEventPayload(t *testing.T) {
 	p, api := newRegisteredEventBusPlugin(t, &configuration{})
-	userID, channelID := model.NewId(), model.NewId()
+	userID, channelID, teamID := model.NewId(), model.NewId(), model.NewId()
+	api.On("GetChannel", channelID).Return(&model.Channel{Id: channelID, TeamId: teamID}, nil).Once()
 	api.On("EmitEvent", eventSubscriptionCreated, mock.MatchedBy(func(payload map[string]model.EventValue) bool {
 		_, err := model.ValidateEventPayload(eventSpecFields(t, eventSubscriptionCreated), payload)
-		return err == nil && payload["channel_id"].Text == channelID && payload["features"].Text == "merges,issues"
+		return err == nil && payload["channel_id"].Text == channelID && payload["team_id"].Text == teamID && payload["features"].Text == "merges,issues"
 	}), model.EventCause(""), &model.EmitOptions{OriginUserID: userID}).Return(&model.EmitResult{}, nil).Once()
 
 	p.emitSubscriptionEvent(eventSubscriptionCreated, userID, channelID, "group/project", "merges,issues")

@@ -548,7 +548,7 @@ func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, 
 		&model.WebsocketBroadcast{UserId: userID},
 	)
 
-	p.emitUserConnected(userID, userInfo.GitlabUsername)
+	p.emitUserConnected(userID, userInfo)
 
 	html := `
 <!DOCTYPE html>

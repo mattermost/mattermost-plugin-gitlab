@@ -14,6 +14,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/pluginapi/events"
 	gitlabLib "github.com/xanzy/go-gitlab"
 
+	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
 	"github.com/mattermost/mattermost-plugin-gitlab/server/webhook"
 )
 
@@ -225,9 +226,11 @@ func eventBusEventSpecs() []eventSpec {
 	userFields := []model.EventField{
 		idField("user_id", "User ID", "Mattermost user."),
 		textField("gitlab_username", "GitLab username", ""),
+		intField("gitlab_user_id", "GitLab user ID", ""),
 	}
 	subscriptionFields := []model.EventField{
 		idField("channel_id", "Channel ID", ""),
+		idField("team_id", "Team ID", "Team of the channel."),
 		textField("project", "Project or group", "Subscribed GitLab path."),
 		textField("features", "Features", "Comma-separated subscription features."),
 		idField("user_id", "User ID", "Mattermost user who changed the subscription."),
@@ -324,26 +327,27 @@ func (p *Plugin) canEmitPrivate() bool {
 	return p.getConfiguration().EnablePrivateRepo && p.bus.privateRegistered.Load()
 }
 
-func (p *Plugin) emitUserConnected(userID, gitlabUsername string) {
+func (p *Plugin) emitUserConnected(userID string, info *gitlab.UserInfo) {
 	if !p.eventBusReady() {
 		return
 	}
-	p.emitEvent(eventUserConnected, userEventPayload(userID, gitlabUsername), userID)
+	p.emitEvent(eventUserConnected, userEventPayload(userID, info), userID)
 }
 
-func (p *Plugin) emitUserDisconnected(userID, gitlabUsername, reason string) {
+func (p *Plugin) emitUserDisconnected(userID string, info *gitlab.UserInfo, reason string) {
 	if !p.eventBusReady() {
 		return
 	}
-	payload := userEventPayload(userID, gitlabUsername)
+	payload := userEventPayload(userID, info)
 	payload["reason"] = events.Text(reason)
 	p.emitEvent(eventUserDisconnected, payload, userID)
 }
 
-func userEventPayload(userID, gitlabUsername string) events.Fields {
+func userEventPayload(userID string, info *gitlab.UserInfo) events.Fields {
 	payload := events.Fields{}
 	setID(payload, "user_id", userID)
-	setText(payload, "gitlab_username", gitlabUsername)
+	setText(payload, "gitlab_username", info.GitlabUsername)
+	setInt(payload, "gitlab_user_id", info.GitlabUserID)
 	return payload
 }
 
@@ -353,6 +357,9 @@ func (p *Plugin) emitSubscriptionEvent(name, userID, channelID, fullPath, featur
 	}
 	payload := events.Fields{}
 	setID(payload, "channel_id", channelID)
+	if channel, err := p.client.Channel.Get(channelID); err == nil {
+		setID(payload, "team_id", channel.TeamId)
+	}
 	setText(payload, "project", fullPath)
 	setText(payload, "features", features)
 	setID(payload, "user_id", userID)

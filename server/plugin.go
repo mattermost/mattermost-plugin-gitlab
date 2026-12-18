@@ -765,7 +765,7 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID, reason string) {
 		&model.WebsocketBroadcast{UserId: userID},
 	)
 
-	p.emitUserDisconnected(userID, userInfo.GitlabUsername, reason)
+	p.emitUserDisconnected(userID, userInfo, reason)
 }
 
 // registerChimeraURL reads the Chimera URL from the environment. The server no longer exposes
@@ -1400,7 +1400,7 @@ func (p *Plugin) forceDisconnect(userID, reason string) {
 	)
 
 	if userInfo != nil {
-		p.emitUserDisconnected(userID, userInfo.GitlabUsername, reason)
+		p.emitUserDisconnected(userID, userInfo, reason)
 	}
 
 	if err := p.CreateBotDMPost(
