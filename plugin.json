@@ -127,6 +127,22 @@
                         "value": "disable"
                     }
                 ]
+            },
+            {
+                "key": "EventBusTrustedPlugins",
+                "display_name": "Event Bus Trusted Plugins:",
+                "type": "text",
+                "help_text": "Comma-separated IDs of plugins that may call GitLab actions through the plugin event bus. When Enable Private Repositories is on, only these plugins receive GitLab events. Leave empty to offer no actions.",
+                "placeholder": "com.mattermost.weave",
+                "default": "com.mattermost.weave"
+            },
+            {
+                "key": "EventBusServiceAccount",
+                "display_name": "Event Bus Service Account:",
+                "type": "text",
+                "help_text": "(Optional) Username of a Mattermost user with a connected GitLab account. Trusted plugins can run GitLab actions as this account when the requesting user has not connected GitLab. Leave empty to require each user's own connection.",
+                "placeholder": "username",
+                "default": null
             }
         ]
     }

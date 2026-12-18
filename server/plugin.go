@@ -98,6 +98,8 @@ type Plugin struct {
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
+
+	bus eventBusState
 }
 
 // gitlabPermalinkRegex is used to parse gitlab permalinks in post messages.
@@ -127,8 +129,8 @@ func (p *Plugin) OnActivate() error {
 	if p.getConfiguration().UsePreregisteredApplication && p.chimeraURL == "" {
 		return errors.New("cannot use pre-registered application if Chimera URL is not set or empty. " +
 			"For now using pre-registered application is intended for Cloud instances only. " +
-			"If you are running on-prem disable the setting and use a custom application, otherwise set PluginSettings.ChimeraOAuthProxyURL " +
-			"or MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL environment variable")
+			"If you are running on-prem disable the setting and use a custom application, otherwise set the " +
+			"MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL environment variable")
 	}
 
 	p.initializeAPI()
@@ -157,10 +159,13 @@ func (p *Plugin) OnActivate() error {
 
 	p.startMCP()
 
+	p.activateEventBus()
+
 	return nil
 }
 
 func (p *Plugin) OnDeactivate() error {
+	p.deactivateEventBus()
 	p.stopMCP()
 	p.oauthBroker.Close()
 
@@ -189,7 +194,7 @@ func (p *Plugin) OnPluginClusterEvent(c *plugin.Context, ev model.PluginClusterE
 
 func (p *Plugin) UserHasBeenDeactivated(c *plugin.Context, user *model.User) {
 	if info, _ := p.getGitlabUserInfoByMattermostID(user.Id); info != nil {
-		p.disconnectGitlabAccount(user.Id)
+		p.disconnectGitlabAccount(user.Id, disconnectReasonDeactivated)
 	}
 }
 
@@ -482,7 +487,7 @@ func (p *Plugin) storeGitlabUserInfo(info *gitlab.UserInfo) error {
 func (p *Plugin) storeGitlabUserToken(userID string, token *oauth2.Token) error {
 	config := p.getConfiguration()
 
-	jsonToken, err := json.Marshal(token)
+	jsonToken, err := json.Marshal(token) //nolint:gosec // encrypted before it is stored
 	if err != nil {
 		return err
 	}
@@ -710,24 +715,24 @@ func (p *Plugin) getGitlabIDToUsernameMapping(gitlabUserID string) string {
 	return string(gitlabUsername)
 }
 
-func (p *Plugin) disconnectGitlabAccount(userID string) {
+func (p *Plugin) disconnectGitlabAccount(userID, reason string) {
 	if unlock := p.lockConnect(userID); unlock != nil {
 		defer unlock()
 	}
 
-	p.disconnectGitlabAccountLocked(userID)
+	p.disconnectGitlabAccountLocked(userID, reason)
 }
 
 // disconnectGitlabAccountLocked must be called while holding the connect mutex
 // for userID, or after failing to acquire it.
-func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
+func (p *Plugin) disconnectGitlabAccountLocked(userID, reason string) {
 	userInfo, apiErr := p.getGitlabUserInfoByMattermostID(userID)
 	if apiErr != nil {
 		p.client.Log.Warn("can't get GitLab user info from mattermost id, attempting best-effort cleanup",
 			"err", apiErr.Message, "user_id", userID)
 		// Fall back to best-effort cleanup using only the userID, in case the user is
 		// in a partial state (e.g., _userinfo is missing but a token key still exists).
-		p.forceDisconnectUser(userID)
+		p.forceDisconnect(userID, reason)
 		return
 	}
 	if userInfo == nil {
@@ -759,17 +764,13 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 		nil,
 		&model.WebsocketBroadcast{UserId: userID},
 	)
+
+	p.emitUserDisconnected(userID, userInfo, reason)
 }
 
-// registerChimeraURL fetches the Chimera URL from server settings or env var and sets it in the plugin object.
+// registerChimeraURL reads the Chimera URL from the environment. The server no longer exposes
+// PluginSettings.ChimeraOAuthProxyURL to plugins.
 func (p *Plugin) registerChimeraURL() {
-	chimeraURLSetting := p.client.Configuration.GetConfig().PluginSettings.ChimeraOAuthProxyURL
-	if chimeraURLSetting != nil && *chimeraURLSetting != "" {
-		p.chimeraURL = *chimeraURLSetting
-		return
-	}
-	// Due to setting name change in v6 (ChimeraOAuthProxyUrl -> ChimeraOAuthProxyURL)
-	// fall back to env var to work with older servers.
 	p.chimeraURL = os.Getenv("MM_PLUGINSETTINGS_CHIMERAOAUTHPROXYURL")
 }
 
@@ -1204,7 +1205,7 @@ func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, revokedToken *oauth2.
 		return
 	}
 
-	p.disconnectGitlabAccountLocked(info.UserID)
+	p.disconnectGitlabAccountLocked(info.UserID, disconnectReasonRevoked)
 	unlock()
 
 	if !notify {
@@ -1351,6 +1352,10 @@ func (p *Plugin) reEncryptUserToken(kvKey, newEncryptionKey, previousEncryptionK
 
 // forceDisconnectUser performs a best-effort cleanup of a user's encrypted data and notifies them to reconnect.
 func (p *Plugin) forceDisconnectUser(userID string) {
+	p.forceDisconnect(userID, disconnectReasonForced)
+}
+
+func (p *Plugin) forceDisconnect(userID, reason string) {
 	// Fetch user info for GitLab-specific mapping cleanup. User info is not encrypted,
 	// so this should succeed even after a key rotation.
 	userInfo, apiErr := p.getGitlabUserInfoByMattermostID(userID)
@@ -1393,6 +1398,10 @@ func (p *Plugin) forceDisconnectUser(userID string) {
 		nil,
 		&model.WebsocketBroadcast{UserId: userID},
 	)
+
+	if userInfo != nil {
+		p.emitUserDisconnected(userID, userInfo, reason)
+	}
 
 	if err := p.CreateBotDMPost(
 		userID,

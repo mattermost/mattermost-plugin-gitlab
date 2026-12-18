@@ -29,6 +29,9 @@ linters:
       enable-all: true
       disable:
         - fieldalignment
+    misspell:
+      ignore-rules:
+        - noteable
     revive:
       rules:
         - name: exported
@@ -54,6 +57,11 @@ linters:
       - path: server/manifest\.go
         linters:
           - unused
+      # Developer deploy tool; its inputs come from the developer's own environment.
+      - path: build/pluginctl/
+        text: "G704|G706"
+        linters:
+          - gosec
       - path: mocks/
         linters:
           - gocritic

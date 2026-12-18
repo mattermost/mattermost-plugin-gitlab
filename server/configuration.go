@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -43,6 +45,8 @@ type configuration struct {
 	EnableCodePreview                string `json:"enablecodepreview"`
 	UsePreregisteredApplication      bool   `json:"usepreregisteredapplication"`
 	EnableChildPipelineNotifications bool   `json:"enablechildpipelinenotifications"`
+	EventBusTrustedPlugins           string `json:"eventbustrustedplugins"`
+	EventBusServiceAccount           string `json:"eventbusserviceaccount"`
 
 	// PreviousEncryptionKey is set internally during key rotation so that token
 	// reads can fall back to the old key while background re-encryption runs.
@@ -110,6 +114,30 @@ func (c *configuration) sanitize() {
 	c.GitlabGroup = strings.TrimSpace(c.GitlabGroup)
 	c.GitlabOAuthClientID = strings.TrimSpace(c.GitlabOAuthClientID)
 	c.GitlabOAuthClientSecret = strings.TrimSpace(c.GitlabOAuthClientSecret)
+}
+
+// TrustedEventBusPlugins returns the valid, deduplicated plugin IDs from EventBusTrustedPlugins.
+func (c *configuration) TrustedEventBusPlugins() []string {
+	fields := strings.FieldsFunc(c.EventBusTrustedPlugins, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	ids := make([]string, 0, len(fields))
+	for _, id := range fields {
+		if model.IsValidPluginId(id) && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// IsTrustedEventBusPlugin reports whether pluginID is listed in EventBusTrustedPlugins.
+func (c *configuration) IsTrustedEventBusPlugin(pluginID string) bool {
+	return slices.Contains(c.TrustedEventBusPlugins(), pluginID)
+}
+
+// EventBusServiceUsername returns EventBusServiceAccount without surrounding spaces or a leading @.
+func (c *configuration) EventBusServiceUsername() string {
+	return strings.TrimPrefix(strings.TrimSpace(c.EventBusServiceAccount), "@")
 }
 
 func (c *configuration) IsOAuthConfigured() bool {
@@ -227,7 +255,9 @@ func (p *Plugin) OnConfigurationChange() error {
 	// data depends on whether a GitLab instance is configured.
 	p.refreshGitlabClient()
 
-	return p.registerCommand()
+	err := p.registerCommand()
+	p.registerEventBus()
+	return err
 }
 
 // refreshEffectiveInstance re-resolves everything that depends on the effective GitLab instance
