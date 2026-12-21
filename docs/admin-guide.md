@@ -23,6 +23,8 @@ Mattermost shows the GitLab plugin in the Plugins list. Its settings page is **S
 
 Each user connects with their own GitLab account through OAuth. The GitLab side needs one OAuth application that points at your Mattermost server.
 
+> **Warning (migrating from a legacy setup to a different GitLab host):** On a legacy installation with an empty instance store, submitting the first instance in `/gitlab setup oauth` immediately sets it as the default before asking. If the new host differs from the previous GitLab URL, have existing users run `/gitlab disconnect` first (so retained tokens are not sent to the new host), and remove old-host project/group webhooks or rotate the **Webhook Secret** and reconfigure hooks on the new host (subscriptions match by project path only, so old-host hooks sharing the secret can still deliver into subscribed channels).
+
 The easiest path is the setup wizard. A system admin runs this in any channel or in the GitLab bot direct message:
 
 ```text
@@ -69,7 +71,7 @@ Treat the Webhook Secret and the Encryption Key as credentials. Changing the Enc
 
 `/gitlab instance list` shows every GitLab instance installed on the server (names and URLs). Change the default with `/gitlab instance set-default`.
 
-> **Warning:** Switching the default instance changes the shared GitLab client for every user on the server, while existing users keep their stored tokens from the previous instance—subsequent requests can send an old instance's token to the new host. Coordinate the switch with your team and have connected users run `/gitlab disconnect` before changing the default and reconnecting.
+> **Warning:** Switching the default instance changes the shared GitLab client for every user on the server, while existing users keep their stored tokens from the previous instance—subsequent requests can send an old instance's token to the new host. Before switching, coordinate with your team to have connected users run `/gitlab disconnect`, and remove each old-host project and group webhook (or rotate the **Webhook Secret** and reconfigure hooks on the new host). Disconnecting users alone does not delete webhooks or channel subscriptions, and subscriptions match by project path only.
 
 ```text
 /gitlab instance list
