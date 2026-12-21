@@ -169,11 +169,11 @@ unit-test:
   script:
     - go test ./... -json > test-output.json
   after_script:
-    # Put failures first, neutralize mentions at word boundaries, and cap size under Mattermost's 16,000-character limit.
+    # Put failures first, cap size, then neutralize mentions at word boundaries so truncation cannot expose a mention and expansion stays under 16,000 characters.
     - |
       { grep '"Action":"fail"' test-output.json || true; grep '"Action":"pass"' test-output.json | tail -n 50 || true; } \
-        | perl -pe 's/(?<!\w)@(all|channel|here)(?!\w)/[at]$1/gi' \
-        | head -c 12000 > test-summary.txt
+        | head -c 9000 \
+        | perl -pe 's/(?<!\w)@(all|channel|here)(?!\w)/[at]$1/gi' > test-summary.txt
   artifacts:
     when: always
     paths: [test-output.json, test-summary.txt]
