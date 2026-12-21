@@ -169,10 +169,10 @@ unit-test:
   script:
     - go test ./... -json > test-output.json
   after_script:
-    # Put failures first, neutralize special mentions (@all/@channel/@here), and cap size under Mattermost's 16,000-character limit.
+    # Put failures first, neutralize mentions at word boundaries, and cap size under Mattermost's 16,000-character limit.
     - |
       { grep '"Action":"fail"' test-output.json || true; grep '"Action":"pass"' test-output.json | tail -n 50 || true; } \
-        | sed -E 's/@(all|channel|here)/[at]\1/gi' \
+        | perl -pe 's/(?<!\w)@(all|channel|here)(?!\w)/[at]$1/gi' \
         | head -c 12000 > test-summary.txt
   artifacts:
     when: always
@@ -187,19 +187,22 @@ notify-tests:
       artifacts: true
   image: alpine:3.20
   before_script:
-    - apk add --no-cache curl jq
+    - apk add --no-cache curl jq perl
   script:
     # These counts include package-level lines. Use your test runner's summary for exact numbers.
     - PASSED="$(grep -c '"Action":"pass"' test-output.json || true)"
     - FAILED="$(grep -c '"Action":"fail"' test-output.json || true)"
+    # Branch and job names reach the post unfiltered, so neutralize mentions in them too.
+    - REF="$(printf '%s' "$CI_COMMIT_REF_NAME" | perl -pe 's/(?<!\w)@(all|channel|here)(?!\w)/[at]$1/gi')"
+    - JOB="$(printf '%s' "$CI_JOB_NAME" | perl -pe 's/(?<!\w)@(all|channel|here)(?!\w)/[at]$1/gi')"
     - |
       MM_POST_DATA="$(jq -n \
         --rawfile attachment_text test-summary.txt \
         --arg project "$CI_PROJECT_PATH" \
         --arg passed "$PASSED" \
         --arg failed "$FAILED" \
-        --arg ref "$CI_COMMIT_REF_NAME" \
-        --arg job_name "$CI_JOB_NAME" \
+        --arg ref "$REF" \
+        --arg job_name "$JOB" \
         '{project:$project, message:"Test Report", values:{passed:$passed, failed:$failed, ref:$ref, job_name:$job_name, attachment_text:$attachment_text}}')"
       curl --fail --silent --show-error -X POST \
         -H "X-Gitlab-Token: $MATTERMOST_NOTIFY_TOKEN" \

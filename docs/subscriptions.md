@@ -42,7 +42,7 @@ Changing the list drops anything you leave out. For example, `/gitlab subscripti
 | `notify` | A CI job posts its own saved message. See the [CI notify guide](ci-notify.md). |
 | `*` | Every feature above, including `notify` when **Enable Notify Posts** is on. |
 
-`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on and you have Reporter or higher access on the project or group (users with lower access can still save the subscription when they have permission for the requested features, though the editor does not open—for example, a Guest on a public project cannot subscribe with `*` because `*` includes `confidential_issues`). When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages and, if that was the last `notify` subscription for the path, revokes that path's notify token (re-adding `notify` does not restore the token—a Maintainer or Owner must run `/gitlab notify add owner/repo` again; see the [CI notify guide](ci-notify.md)). Direct messages and group messages cannot subscribe to `notify`.
+`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on and you have Reporter or higher access on the project or group (users with lower access can still save the subscription when they have permission for the requested features, though the editor does not open—for example, a Guest on a public project cannot subscribe with `*` because `*` includes `confidential_issues`). When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages and, if that was the last `notify` subscription for the path, revokes that path's notify token (re-adding `notify` does not restore the token—a Maintainer or Owner must run `/gitlab notify add owner/repo` again, repeating `all-branches` if the variables were published for every branch; see the [CI notify guide](ci-notify.md)). Direct messages and group messages cannot subscribe to `notify`.
 
 Run `/gitlab subscriptions help` for the same list inside Mattermost. Add `notify` to see the CI post setup.
 
@@ -64,7 +64,7 @@ Remove a path from the channel:
 /gitlab subscriptions delete owner/repo
 ```
 
-Deleting or replacing the last `notify` subscription for a path also revokes that path's notify token. Re-adding `notify` restores only the subscription; CI jobs continue to receive `401` until a Maintainer or Owner runs `/gitlab notify add owner/repo` again to publish a new token (see the [CI notify guide](ci-notify.md)).
+Deleting or replacing the last `notify` subscription for a path also revokes that path's notify token. Re-adding `notify` restores only the subscription; CI jobs continue to receive `401` until a Maintainer or Owner runs `/gitlab notify add owner/repo` again to publish a new token. Repeat `all-branches` if the variables were originally published for every branch, because omitting it makes them protected-only (see the [CI notify guide](ci-notify.md)).
 
 ## Edit notify messages
 
