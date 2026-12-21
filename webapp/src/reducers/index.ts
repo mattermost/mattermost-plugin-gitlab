@@ -31,6 +31,18 @@ const gitlabURL: Reducer<string, {type: string, data: ConnectedData}> = (state =
     }
 };
 
+const enableLeftSidebar: Reducer<boolean, {type: string, data: ConnectedData}> = (state = true, action) => {
+    switch (action.type) {
+    case ActionTypes.RECEIVED_CONNECTED:
+        if (typeof action.data.left_sidebar_enabled === 'boolean') {
+            return action.data.left_sidebar_enabled;
+        }
+        return state;
+    default:
+        return state;
+    }
+};
+
 const organization: Reducer<string, {type: string, data: ConnectedData}> = (state = '', action) => {
     switch (action.type) {
     case ActionTypes.RECEIVED_CONNECTED:
@@ -262,6 +274,7 @@ const rhsViewType: Reducer<RHSViewTypeValue, {type: string, viewType: RHSViewTyp
 
 export default combineReducers({
     connected,
+    enableLeftSidebar,
     gitlabURL,
     organization,
     username,

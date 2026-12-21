@@ -95,6 +95,8 @@ export const getYourProjects = (state: GlobalState) => getPluginState(state).you
 
 export const getConnected = (state: GlobalState) => getPluginState(state).connected;
 
+export const getEnableLeftSidebar = (state: GlobalState) => getPluginState(state).enableLeftSidebar;
+
 export const getConnectedGitlabUrl = (state: GlobalState) => getPluginState(state).gitlabURL;
 
 export const getSidebarExpanded = (state: any) => state.views.rhs.isSidebarExpanded;
