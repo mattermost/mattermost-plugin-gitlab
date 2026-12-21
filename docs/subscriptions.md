@@ -42,7 +42,7 @@ Changing the list drops anything you leave out. For example, `/gitlab subscripti
 | `notify` | A CI job posts its own saved message. See the [CI notify guide](ci-notify.md). |
 | `*` | Every feature above, including `notify` when **Enable Notify Posts** is on. |
 
-`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on and you have Reporter or higher access on the project or group (users with lower access can still save the subscription, but the editor does not open). When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages. Direct messages and group messages cannot subscribe to `notify`.
+`*` and any list that contains `notify` open the notify message editor when **Enable Notify Posts** is on and you have Reporter or higher access on the project or group (users with lower access can still save the subscription when they have permission for the requested features, though the editor does not open—for example, a Guest on a public project cannot subscribe with `*` because `*` includes `confidential_issues`). When **Enable Notify Posts** is off, `*` omits `notify` and does not open the editor; if it replaces an existing `notify` subscription, the plugin also clears its saved messages. Direct messages and group messages cannot subscribe to `notify`.
 
 Run `/gitlab subscriptions help` for the same list inside Mattermost. Add `notify` to see the CI post setup.
 

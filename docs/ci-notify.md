@@ -169,8 +169,9 @@ unit-test:
   script:
     - go test ./... -json > test-output.json
   after_script:
-    # Cap the summary so the rendered post stays under Mattermost's 16,000-character limit.
-    - grep -E '"Action":"(pass|fail)"' test-output.json | tail -n 50 | head -c 12000 > test-summary.txt || true
+    # Put failures first and cap total size so the rendered post stays under Mattermost's 16,000-character limit.
+    - |
+      { grep '"Action":"fail"' test-output.json || true; grep '"Action":"pass"' test-output.json | tail -n 50 || true; } | head -c 12000 > test-summary.txt
   artifacts:
     when: always
     paths: [test-output.json, test-summary.txt]
@@ -244,7 +245,7 @@ Omit `message` when the job chooses the wording. No saved message is read, and t
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | The job gets `401` with an empty variable | `notify add` never ran on this project, or the variable is scoped to a different branch. | Run `notify add` for the branch, or add `all-branches`. |
-| The job posts nothing and gets `404` | Either `no notify subscription for that project` (no channel subscribes to `notify` for that path or group) or `Not authorized` (the project is private and **Enable Private Repositories** is off, or no subscriber can see it). | Check the response body first (remove `--fail` once while testing). For `Not authorized`, verify **Enable Private Repositories** is on and a subscriber has access. For `no notify subscription for that project`, check `/gitlab subscriptions list` and run `/gitlab subscriptions add owner/repo <existing-features>,notify` (or the group path for a group token) so existing features are kept. |
+| The job posts nothing and gets `404` | Either `no notify subscription for that project` (no channel subscribes to `notify` for that path or group) or `Not authorized` (the project is private and **Enable Private Repositories** is off, or the subscription creator lacks access above Guest). | Check the response body first (remove `--fail` once while testing). For `Not authorized`, verify **Enable Private Repositories** is on and that the subscription creator has a role above Guest on the project (a Guest can see a private project, but the notify handler still rejects the subscription). For `no notify subscription for that project`, check `/gitlab subscriptions list` and run `/gitlab subscriptions add owner/repo <existing-features>,notify` (or the group path for a group token) so existing features are kept. |
 | The post uses the wrong wording | The `message` title does not match the saved title. | Compare the title with `/gitlab subscriptions list`. Titles match exactly. |
 | `400 no notify message named` after a rename | The subscription still has the old title. | Open the editor with `/gitlab subscriptions message owner/repo notify` and save the new title. |
 

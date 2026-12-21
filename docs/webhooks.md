@@ -73,7 +73,7 @@ The token must match what the plugin expects. Leave the default unless you have 
 GitLab group hooks need Owner on the group. Use the group path in the command:
 
 ```text
-/gitlab webhook add my-group PipelineEvents,SSLverification
+/gitlab webhook add my-group PipelineEvents,IssuesEvents,SSLverification
 ```
 
 A group hook covers projects in that group. A channel subscribed to `my-group` already receives events for projects directly in that group. You can still add a project subscription in the same channel when a project needs different features (for example, `issues` on the group and `pipeline` on one project) or for nested subgroups. Overlapping subscriptions deduplicate identical messages per channel, though different saved templates can still produce separate posts.

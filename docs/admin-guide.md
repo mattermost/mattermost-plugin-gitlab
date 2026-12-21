@@ -48,11 +48,11 @@ The Redirect URI must be your Mattermost **Site URL** plus `/plugins/com.github.
 
 Open **System Console > Plugins > GitLab**. These settings apply to the whole server.
 
-The `/gitlab setup` wizard saves the GitLab URL and OAuth credentials in the plugin's instance store, not in the System Console fields below. When a default instance exists in the instance store, the plugin uses its stored values instead of the legacy System Console URL and OAuth fields, so editing those fields after wizard setup does not update the active credentials.
+The `/gitlab setup` wizard saves the GitLab URL and OAuth credentials in the plugin's instance store, not in the System Console fields below. When a default instance exists in the instance store, the plugin uses its stored OAuth credentials instead of the legacy System Console fields, so editing the System Console OAuth fields after wizard setup does not update the active credentials. However, the plugin still uses the System Console **GitLab URL** for some links (such as pipeline notifications), so keep it matching your active GitLab URL.
 
 | Setting | Default | What it does |
 |---|---|---|
-| GitLab URL | `https://gitlab.com` | Legacy base URL of your GitLab instance (for example `https://gitlab.example.com`) when no default instance is configured in the instance store. |
+| GitLab URL | `https://gitlab.com` | Base URL of your GitLab instance (for example `https://gitlab.example.com`). Used as the legacy default when no instance is in the store, and still used for some notification links (such as pipeline notifications) even when a default instance exists. |
 | GitLab OAuth Client ID | empty | Legacy Application ID when no default instance is configured in the instance store. |
 | GitLab OAuth Client Secret | empty | Legacy Secret when no default instance is configured in the instance store. |
 | Webhook Secret | generated | The token GitLab sends with every hook delivery. `/gitlab webhook add` uses it by default. |
@@ -68,6 +68,8 @@ Treat the Webhook Secret and the Encryption Key as credentials. Changing the Enc
 ## 4. Choose the instance and check the connection
 
 `/gitlab instance list` shows every GitLab instance installed on the server (names and URLs). Change the default with `/gitlab instance set-default`.
+
+> **Warning:** Switching the default instance changes the shared GitLab client for every user on the server, while existing users keep their stored tokens from the previous instance—subsequent requests can send an old instance's token to the new host. Coordinate the switch with your team and have connected users run `/gitlab disconnect` before changing the default and reconnecting.
 
 ```text
 /gitlab instance list
@@ -97,7 +99,7 @@ Direct messages and group messages cannot subscribe to notify, whatever this set
 |---|---|
 | Run `/gitlab setup` and `/gitlab instance` | System admins |
 | Connect a GitLab account | Any Mattermost user |
-| Subscribe a channel with `/gitlab subscriptions add` | Any user who can see the project (private projects and `confidential_issues` require a role above Guest) |
+| Subscribe a channel with `/gitlab subscriptions add` | Any user who can see the project (non-public projects—private or internal—and `confidential_issues` require a role above Guest) |
 | Create a GitLab webhook with `/gitlab webhook add` | Maintainer or Owner on the project (Owner on a group) |
 | Publish CI variables with `/gitlab notify add` | Maintainer or Owner on the project or group |
 | Edit notify, pipeline, deployment, or release message templates | Reporter or higher on the project or group. Public visibility does not change this. |
