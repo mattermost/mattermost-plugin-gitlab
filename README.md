@@ -11,7 +11,7 @@ A GitLab plugin for Mattermost. This plugin supports a two-way integration betwe
 
 Originally developed by [Romain Maneschi](https://github.com/manland). This project is a fork of the [mattermost-plugin-github](https://github.com/mattermost/mattermost-plugin-github). Thanks to all contributors of it.
 
-See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration.
+See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration. Self-hosted setup, user steps, and CI notify posts are also documented in [docs/](docs/README.md).
 
 ## Feature summary of GitLab to Mattermost notifications
 
