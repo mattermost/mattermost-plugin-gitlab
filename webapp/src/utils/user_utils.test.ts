@@ -15,6 +15,10 @@ describe('getErrorMessage', () => {
     it('should return the input unchanged when it is not JSON', () => {
         expect(getErrorMessage('plain error text')).toBe('plain error text');
     });
+
+    it.each(['{}', '123', 'null', '{"message": 5}'])('should return the input unchanged when the JSON has no string message: %s', (input) => {
+        expect(getErrorMessage(input)).toBe(input);
+    });
 });
 
 describe('displayUsernameForUser', () => {
