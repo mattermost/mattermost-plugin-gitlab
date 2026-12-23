@@ -152,11 +152,10 @@ test.describe('docs screenshots', () => {
                     await dismissAnnouncementBanners(page);
 
                     await runCommandExpecting(channelsPage, `/gitlab subscriptions add ${sandbox.path} notify`, `Successfully subscribed to ${sandbox.path}`);
-                    const dialog = page.getByRole('dialog').filter({hasText: `notify messages for ${sandbox.path}`});
+                    const dialog = page.getByRole('dialog', {name: 'Notify messages'});
                     await expect(dialog).toBeVisible();
                     await shot(page, 'notify-message-editor');
 
-                    await dialog.getByRole('button', {name: '+ Add message'}).click();
                     await dialog.getByLabel('Title', {exact: true}).fill(TEST_REPORT_TITLE);
                     await dialog.getByLabel('Message', {exact: true}).fill(TEST_REPORT_TEMPLATE);
                     await shot(page, 'notify-message-editor-custom-title');
