@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -23,6 +24,9 @@ type laggingKV struct {
 	primary map[string][]byte
 	replica map[string][]byte
 	failSet map[string]bool
+
+	// beforeSet, when set, runs once before the next write to the given key.
+	beforeSet map[string]func()
 }
 
 func (kv *laggingKV) sync() {
@@ -36,6 +40,8 @@ func setupInstallInstanceTest(t *testing.T) (*Plugin, *laggingKV, *model.AppErro
 		primary: map[string][]byte{},
 		replica: map[string][]byte{},
 		failSet: map[string]bool{},
+
+		beforeSet: map[string]func(){},
 	}
 	saveConfigErr := new(model.AppError)
 	siteURL := "https://mattermost.example.com"
@@ -54,9 +60,16 @@ func setupInstallInstanceTest(t *testing.T) (*Plugin, *laggingKV, *model.AppErro
 		return kv.replica[key], nil
 	})
 	api.On("KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything).Return(
-		func(key string, value []byte, _ model.PluginKVSetOptions) (bool, *model.AppError) {
+		func(key string, value []byte, opts model.PluginKVSetOptions) (bool, *model.AppError) {
+			if hook := kv.beforeSet[key]; hook != nil {
+				delete(kv.beforeSet, key)
+				hook()
+			}
 			if kv.failSet[key] {
 				return false, model.NewAppError("KVSet", "kv.set.error", nil, "", http.StatusInternalServerError)
+			}
+			if opts.Atomic && !bytes.Equal(kv.primary[key], opts.OldValue) {
+				return false, nil
 			}
 			if value == nil {
 				delete(kv.primary, key)
@@ -145,5 +158,21 @@ func TestInstallInstance(t *testing.T) {
 
 		assert.Equal(t, before, kv.primary)
 		assert.Equal(t, "production", p.getConfiguration().DefaultInstanceName)
+	})
+
+	t.Run("a failed install keeps an instance saved by an overlapping install", func(t *testing.T) {
+		p, kv, _ := setupInstallInstanceTest(t)
+		kv.beforeSet[instanceConfigNameListKey] = func() {
+			kv.sync()
+			require.NoError(t, p.installInstance("staging", config))
+			kv.failSet[instanceConfigNameListKey] = true
+		}
+
+		require.ErrorContains(t, p.installInstance("production", config), "failed to save updated instance name list")
+
+		kv.sync()
+		assert.Equal(t, []string{"staging"}, p.getInstanceList())
+		_, err := p.getInstance("staging")
+		require.NoError(t, err)
 	})
 }

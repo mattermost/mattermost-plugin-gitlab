@@ -6,8 +6,10 @@ package main
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/pkg/errors"
 )
 
@@ -92,7 +94,7 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 	_, err = p.client.KV.Set(instanceConfigNameListKey, updatedNameList)
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance name list while installing instance", "error", err)
-		p.restoreInstanceStore(instanceConfigMap, instanceNameList)
+		p.undoInstanceWrite(instanceConfigMapKey, updatedConfigMap, instanceConfigMap)
 		return fmt.Errorf("failed to save updated instance name list")
 	}
 
@@ -100,7 +102,8 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 		// Skip setDefaultInstance's existence check: KV reads can hit a replica that doesn't have
 		// the instance yet.
 		if err := p.saveDefaultInstanceName(instanceName); err != nil {
-			p.restoreInstanceStore(instanceConfigMap, instanceNameList)
+			p.undoInstanceWrite(instanceConfigMapKey, updatedConfigMap, instanceConfigMap)
+			p.undoInstanceWrite(instanceConfigNameListKey, updatedNameList, instanceNameList)
 			return fmt.Errorf("failed to set default instance: %w", err)
 		}
 	}
@@ -112,21 +115,18 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 	return nil
 }
 
-// restoreInstanceStore undoes a partially completed install so that it can be retried.
-func (p *Plugin) restoreInstanceStore(configMap map[string]InstanceConfiguration, nameList []string) {
-	var previousMap, previousList any // nil deletes the key
-	if configMap != nil {
-		previousMap = configMap
-	}
-	if nameList != nil {
-		previousList = nameList
+// undoInstanceWrite puts back the previous value of a key after a failed install, unless another
+// operation has changed it since this install wrote it.
+func (p *Plugin) undoInstanceWrite(key string, written, previous any) {
+	if reflect.ValueOf(previous).IsNil() {
+		previous = nil // an untyped nil deletes the key
 	}
 
-	if _, err := p.client.KV.Set(instanceConfigMapKey, previousMap); err != nil {
-		p.client.Log.Error("Failed to restore instance config map after failed install", "error", err)
-	}
-	if _, err := p.client.KV.Set(instanceConfigNameListKey, previousList); err != nil {
-		p.client.Log.Error("Failed to restore instance name list after failed install", "error", err)
+	restored, err := p.client.KV.Set(key, previous, pluginapi.SetAtomic(written))
+	if err != nil {
+		p.client.Log.Error("Failed to undo instance write after failed install", "key", key, "error", err)
+	} else if !restored {
+		p.client.Log.Warn("Skipped undoing instance write after failed install, the value has since changed", "key", key)
 	}
 }
 
