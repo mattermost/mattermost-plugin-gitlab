@@ -74,3 +74,12 @@ func TestDefaultTemplateUsesOnlyKnownKeys(t *testing.T) {
 	require.NoError(t, ValidateNotifyMessages([]JobMessage{{Title: DefaultJobMessageTitle, Template: DefaultTemplate(TemplateNotify)}}))
 	assert.NotEmpty(t, TemplateHelp(TemplateNotify))
 }
+
+func TestTemplateHelpIsMarkdown(t *testing.T) {
+	assert.Contains(t, TemplateHelp(TemplatePipeline), "`pipeline_url`")
+
+	help := TemplateHelp(TemplateNotify)
+	assert.Contains(t, help, "```\nTitle: Coverage Report\nMessage:\n### Coverage {{coverage}}\n**Package**: {{package}}\n```")
+	assert.Contains(t, help, "`/gitlab subscriptions examples notify`")
+	assert.NotContains(t, help, "/gitlab notify examples")
+}
