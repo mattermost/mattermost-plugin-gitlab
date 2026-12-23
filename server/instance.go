@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/pkg/errors"
@@ -73,39 +74,60 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 		return fmt.Errorf("failed to load instance config map")
 	}
 
-	setAsDefaultInstance := false
+	setAsDefaultInstance := instanceConfigMap == nil
 
-	if instanceConfigMap == nil {
-		instanceConfigMap = make(map[string]InstanceConfiguration)
-		setAsDefaultInstance = true
+	updatedConfigMap := maps.Clone(instanceConfigMap)
+	if updatedConfigMap == nil {
+		updatedConfigMap = make(map[string]InstanceConfiguration)
 	}
+	updatedConfigMap[instanceName] = *config
 
-	instanceConfigMap[instanceName] = *config
-
-	_, err = p.client.KV.Set(instanceConfigMapKey, instanceConfigMap)
+	_, err = p.client.KV.Set(instanceConfigMapKey, updatedConfigMap)
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance config map while installing instance", "error", err)
 		return fmt.Errorf("failed to save updated instance config map")
 	}
 
-	instanceNameList = append(instanceNameList, instanceName)
-	_, err = p.client.KV.Set(instanceConfigNameListKey, instanceNameList)
+	updatedNameList := append(slices.Clone(instanceNameList), instanceName)
+	_, err = p.client.KV.Set(instanceConfigNameListKey, updatedNameList)
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance name list while installing instance", "error", err)
+		p.restoreInstanceStore(instanceConfigMap, instanceNameList)
 		return fmt.Errorf("failed to save updated instance name list")
 	}
 
 	if setAsDefaultInstance {
-		if err := p.setDefaultInstance(instanceName); err != nil {
+		// Skip setDefaultInstance's existence check: KV reads can hit a replica that doesn't have
+		// the instance yet.
+		if err := p.saveDefaultInstanceName(instanceName); err != nil {
+			p.restoreInstanceStore(instanceConfigMap, instanceNameList)
 			return fmt.Errorf("failed to set default instance: %w", err)
 		}
 	}
 
 	// installInstance only mutates the KV store; refresh here since OnConfigurationChange won't
-	// run unless setDefaultInstance also changed plugin settings.
+	// run unless saveDefaultInstanceName also changed plugin settings.
 	p.refreshEffectiveInstance()
 
 	return nil
+}
+
+// restoreInstanceStore undoes a partially completed install so that it can be retried.
+func (p *Plugin) restoreInstanceStore(configMap map[string]InstanceConfiguration, nameList []string) {
+	var previousMap, previousList any // nil deletes the key
+	if configMap != nil {
+		previousMap = configMap
+	}
+	if nameList != nil {
+		previousList = nameList
+	}
+
+	if _, err := p.client.KV.Set(instanceConfigMapKey, previousMap); err != nil {
+		p.client.Log.Error("Failed to restore instance config map after failed install", "error", err)
+	}
+	if _, err := p.client.KV.Set(instanceConfigNameListKey, previousList); err != nil {
+		p.client.Log.Error("Failed to restore instance name list after failed install", "error", err)
+	}
 }
 
 func (p *Plugin) getInstance(instanceName string) (*InstanceConfiguration, error) {
@@ -190,7 +212,11 @@ func (p *Plugin) setDefaultInstance(instanceName string) error {
 		return fmt.Errorf("instance '%s' does not exist", instanceName)
 	}
 
-	config := p.getConfiguration()
+	return p.saveDefaultInstanceName(instanceName)
+}
+
+func (p *Plugin) saveDefaultInstanceName(instanceName string) error {
+	config := p.getConfiguration().Clone()
 	config.DefaultInstanceName = instanceName
 	config.sanitize()
 

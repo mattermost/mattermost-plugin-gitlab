@@ -270,12 +270,14 @@ func (p *Plugin) getGitlabClient() gitlab.Gitlab {
 // it. A nil effective means resolution definitively reported that nothing is configured, in
 // which case the existing client is left alone rather than being rebuilt against a host the
 // stored user tokens were never issued for.
-func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab) {
+//
+// A resolution that is not definitive is re-resolved on the next lookup.
+func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab, definitive bool) {
 	p.effectiveLock.Lock()
 	defer p.effectiveLock.Unlock()
 
 	p.effective = effective
-	p.effectiveResolved = true
+	p.effectiveResolved = definitive
 	if client != nil {
 		p.gitlabClient = client
 	}
@@ -298,7 +300,7 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 
 		// Activation resolved nothing, so there is no client either. Adopt this resolution so
 		// callers that act on "configured" find a client built for the same instance.
-		p.setEffective(resolvedEffective, gitlab.New(resolvedEffective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
+		p.setEffective(resolvedEffective, gitlab.New(resolvedEffective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed), isDefinitive(config, resolvedEffective))
 
 		return resolvedEffective, nil
 	}
@@ -308,6 +310,12 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 	}
 
 	return effective, nil
+}
+
+// isDefinitive reports whether a resolution can be cached. A named default instance that wasn't
+// found may simply not have reached the database replica yet, so that result must not stick.
+func isDefinitive(config *configuration, effective *effectiveConfig) bool {
+	return config.DefaultInstanceName == "" || (effective != nil && effective.InstanceName != "")
 }
 
 func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
