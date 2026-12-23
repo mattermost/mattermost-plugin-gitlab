@@ -99,7 +99,8 @@ test.describe('notify posts', () => {
 
 // The subscriber is above Reporter, so the editor always opens. An open editor blocks the next slash command.
 async function dismissMessageDialog(page: Page) {
-    const dialog = page.getByRole('dialog');
+    // react-bootstrap renders a wrapper and the modal both with role="dialog"; target the modal itself.
+    const dialog = page.getByRole('dialog').filter({hasText: 'notify messages for'}).last();
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
