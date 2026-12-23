@@ -97,13 +97,10 @@ test.describe('notify posts', () => {
     });
 });
 
+// The subscriber is above Reporter, so the editor always opens. An open editor blocks the next slash command.
 async function dismissMessageDialog(page: Page) {
     const dialog = page.getByRole('dialog');
-    try {
-        await dialog.waitFor({state: 'visible', timeout: 5000});
-    } catch {
-        return;
-    }
+    await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
 }
