@@ -780,7 +780,7 @@ func TestCompleteConnectUserToGitlabUsernameMapping(t *testing.T) {
 				GitlabURL:    tokenServer.URL,
 				ClientID:     "client_id",
 				ClientSecret: "client_secret",
-			}, mockedClient)
+			}, mockedClient, true)
 			p.initializeAPI()
 
 			api := &plugintest.API{}
