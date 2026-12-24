@@ -617,3 +617,149 @@ func TestHandleRevokedTokenWithoutNotifyDisconnectsSilently(t *testing.T) {
 	api.AssertNotCalled(t, "GetDirectChannel", mock.Anything, mock.Anything)
 	api.AssertNotCalled(t, "CreatePost", mock.Anything)
 }
+
+func TestUserTokenHostBinding(t *testing.T) {
+	const userID = "user-123"
+	tok := &oauth2.Token{AccessToken: "secret-access-token"}
+
+	t.Run("records issuing URL and rejects token when effective URL changes", func(t *testing.T) {
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:               testEncryptionKey,
+				UsePreregisteredApplication: true,
+				GitlabURL:                   "https://gitlab-old.example.com/",
+			},
+		}
+		var savedBytes []byte
+		api := &plugintest.API{}
+		api.On("KVSetWithOptions", userID+GitlabUserTokenKey, mock.MatchedBy(func(b []byte) bool {
+			savedBytes = b
+			return true
+		}), mock.Anything).Return(true, nil).Once()
+		api.On("KVGet", userID+GitlabUserTokenKey).Return(func(string) []byte { return savedBytes }, nil)
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		require.NoError(t, p.storeGitlabUserToken(userID, tok))
+
+		// Matching URL (ignoring trailing slash) succeeds.
+		p.configuration.GitlabURL = "https://gitlab-old.example.com"
+		got, apiErr := p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, apiErr)
+		require.NotNil(t, got)
+		assert.Equal(t, "secret-access-token", got.AccessToken)
+
+		// Different host rejects without returning the token.
+		p.configuration.GitlabURL = "https://gitlab-new.example.com"
+		got, apiErr = p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, got)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, APIErrorIDNotConnected, apiErr.ID)
+	})
+
+	t.Run("accepts legacy token without instance_url", func(t *testing.T) {
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:               testEncryptionKey,
+				UsePreregisteredApplication: true,
+				GitlabURL:                   "https://gitlab-new.example.com",
+			},
+		}
+		raw, err := json.Marshal(tok)
+		require.NoError(t, err)
+		encrypted, err := encrypt([]byte(testEncryptionKey), string(raw))
+		require.NoError(t, err)
+
+		api := &plugintest.API{}
+		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		got, apiErr := p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, apiErr)
+		require.NotNil(t, got)
+		assert.Equal(t, "secret-access-token", got.AccessToken)
+	})
+}
+
+func TestEffectiveConfigRecoveryAfterRefreshFailure(t *testing.T) {
+	oldEffective := &effectiveConfig{GitlabURL: "https://old.gitlab.example.com"}
+	newListJSON, _ := json.Marshal([]string{"prod"})
+	newMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"prod": {
+			GitlabURL:               "https://new.gitlab.example.com",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	})
+
+	p := &Plugin{
+		configuration: &configuration{DefaultInstanceName: "prod"},
+	}
+	p.setEffective(oldEffective, nil)
+
+	api := &plugintest.API{}
+	// First refresh fails transiently.
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, &model.AppError{Message: "kv down"}).Once()
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	err := p.refreshGitlabClient()
+	require.Error(t, err)
+	assert.True(t, p.effectiveDirty)
+
+	// Store recovers: next getEffectiveConfig retries and updates the cache.
+	api.On("KVGet", instanceConfigNameListKey).Return(newListJSON, nil).Once()
+	api.On("KVGet", instanceConfigMapKey).Return(newMapJSON, nil).Once()
+
+	eff, err := p.getEffectiveConfig(p.configuration)
+	require.NoError(t, err)
+	assert.Equal(t, "https://new.gitlab.example.com", eff.GitlabURL)
+	assert.False(t, p.effectiveDirty)
+}
+
+func TestUninstallInstanceReconcilesConcurrentDefault(t *testing.T) {
+	initialListJSON, _ := json.Marshal([]string{"a", "b", "c"})
+	afterConcurrentDeleteListJSON, _ := json.Marshal([]string{"c"})
+	initialMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"a": {GitlabURL: "https://a.example.com"},
+		"b": {GitlabURL: "https://b.example.com"},
+		"c": {GitlabURL: "https://c.example.com"},
+	})
+
+	p := &Plugin{
+		configuration: &configuration{DefaultInstanceName: "a"},
+	}
+
+	var savedDefaults []string
+	api := &plugintest.API{}
+	// Initial list read chooses "b" as replacement default.
+	api.On("KVGet", instanceConfigNameListKey).Return(initialListJSON, nil).Once()
+	api.On("KVGet", instanceConfigMapKey).Return(initialMapJSON, nil)
+	api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.Anything).Return(true, nil)
+	api.On("KVGet", instanceConfigNameListKey).Return(initialListJSON, nil).Once()
+	api.On("KVSetWithOptions", instanceConfigNameListKey, mock.Anything, mock.Anything).Return(true, nil)
+	// Post-removal reconciliation read sees "b" was also concurrently removed, leaving only "c".
+	api.On("KVGet", instanceConfigNameListKey).Return(afterConcurrentDeleteListJSON, nil)
+	api.On("SavePluginConfig", mock.MatchedBy(func(m map[string]any) bool {
+		if v, ok := m["defaultinstancename"].(string); ok {
+			savedDefaults = append(savedDefaults, v)
+		}
+		return true
+	})).Return(nil)
+	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
+	api.On("GetBundlePath").Return("", nil).Maybe()
+	api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil).Maybe()
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	changed, newDefault, err := p.uninstallInstance("a")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, "c", newDefault)
+	assert.Equal(t, []string{"b", "c"}, savedDefaults)
+}

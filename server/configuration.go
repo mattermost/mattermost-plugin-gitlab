@@ -230,17 +230,20 @@ func (p *Plugin) OnConfigurationChange() error {
 // refreshEffectiveInstance re-resolves everything that depends on the effective GitLab instance
 // and tells the other cluster nodes to do the same. Call it after KV mutations such as
 // installing or uninstalling an instance, which do not go through OnConfigurationChange.
-func (p *Plugin) refreshEffectiveInstance() {
-	p.refreshLocalEffectiveInstance()
+func (p *Plugin) refreshEffectiveInstance() error {
+	err := p.refreshLocalEffectiveInstance()
 	p.sendInstanceChangedEvent()
+	return err
 }
 
-func (p *Plugin) refreshLocalEffectiveInstance() {
-	p.refreshGitlabClient()
+func (p *Plugin) refreshLocalEffectiveInstance() error {
+	refreshErr := p.refreshGitlabClient()
 
 	if err := p.registerCommand(); err != nil {
 		p.client.Log.Error("Failed to re-register slash command after instance change", "error", err.Error())
 	}
+
+	return refreshErr
 }
 
 func (p *Plugin) registerCommand() error {
@@ -259,27 +262,32 @@ func (p *Plugin) registerCommand() error {
 // refreshGitlabClient re-resolves the effective GitLab instance and caches it along with an API
 // client built from its URL. The instance may come from the KV-backed default instance rather
 // than legacy plugin settings, so call this after any change that could affect it.
-func (p *Plugin) refreshGitlabClient() {
+func (p *Plugin) refreshGitlabClient() error {
 	config := p.getConfiguration()
 
 	if config.UsePreregisteredApplication {
 		effective := &effectiveConfig{GitlabURL: config.GitlabURL}
 		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
-		return
+		return nil
 	}
 
 	effective, err := p.resolveEffectiveConfig(config)
 	switch {
 	case err == nil:
 		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
+		return nil
 	case errors.Is(err, ErrNotConfigured):
 		// Nothing is configured, so report that, but keep the existing client: rebuilding it
 		// from legacy settings would aim it at a host the stored tokens were not issued for.
 		p.setEffective(nil, nil)
+		return nil
 	default:
 		// The instance store is unreadable, leaving the effective instance unknown. Keep the
-		// last known good state and retry on the next refresh.
+		// last known good state, mark the cache dirty so the next read retries resolution,
+		// and return the error so callers can report that the refresh did not complete.
+		p.markEffectiveDirty()
 		p.client.Log.Warn("Keeping last resolved GitLab instance, failed to read instance store", "error", err.Error())
+		return err
 	}
 }
 

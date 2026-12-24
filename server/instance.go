@@ -109,7 +109,9 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 
 	// installInstance only mutates the KV store; refresh here since OnConfigurationChange won't
 	// run unless setDefaultInstance also changed plugin settings.
-	p.refreshEffectiveInstance()
+	if refreshErr := p.refreshEffectiveInstance(); refreshErr != nil {
+		p.client.Log.Warn("Installed instance, but refreshing effective instance failed; next request will retry", "error", refreshErr)
+	}
 
 	return nil
 }
@@ -200,9 +202,35 @@ func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, ne
 		return false, "", fmt.Errorf("failed to save updated instance name list")
 	}
 
+	// Re-read the name list after both removals so a concurrent uninstall of the chosen
+	// replacement default does not leave DefaultInstanceName pointing at a deleted instance.
+	currentDefault := p.getConfiguration().DefaultInstanceName
+	if defaultChanged {
+		currentDefault = newDefault
+	}
+	if currentDefault != "" {
+		var latestList []string
+		if listErr := p.client.KV.Get(instanceConfigNameListKey, &latestList); listErr != nil {
+			p.client.Log.Warn("Failed to verify default instance after uninstall", "error", listErr)
+		} else if !slices.Contains(latestList, currentDefault) {
+			reconciled := ""
+			if len(latestList) > 0 {
+				reconciled = latestList[0]
+			}
+			if saveErr := p.saveDefaultInstanceName(reconciled); saveErr != nil {
+				p.client.Log.Warn("Failed to reconcile default instance after concurrent uninstall", "error", saveErr)
+			} else {
+				defaultChanged = true
+				newDefault = reconciled
+			}
+		}
+	}
+
 	// uninstallInstance only mutates the KV store; refresh in case the uninstalled instance was
 	// the default one.
-	p.refreshEffectiveInstance()
+	if refreshErr := p.refreshEffectiveInstance(); refreshErr != nil {
+		p.client.Log.Warn("Uninstalled instance, but refreshing effective instance failed; next request will retry", "error", refreshErr)
+	}
 
 	return defaultChanged, newDefault, nil
 }
@@ -257,7 +285,9 @@ func (p *Plugin) updateInstance(instanceName string, config *InstanceConfigurati
 		return err
 	}
 
-	p.refreshEffectiveInstance()
+	if err := p.refreshEffectiveInstance(); err != nil {
+		return fmt.Errorf("instance updated, but failed to refresh active configuration (will retry automatically): %w", err)
+	}
 
 	return nil
 }

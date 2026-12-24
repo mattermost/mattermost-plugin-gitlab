@@ -92,6 +92,7 @@ type Plugin struct {
 	// distinguishes that from never having resolved successfully.
 	effective         *effectiveConfig
 	effectiveResolved bool
+	effectiveDirty    bool
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
@@ -273,28 +274,43 @@ func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab) 
 
 	p.effective = effective
 	p.effectiveResolved = true
+	p.effectiveDirty = false
 	if client != nil {
 		p.gitlabClient = client
 	}
 }
 
+func (p *Plugin) markEffectiveDirty() {
+	p.effectiveLock.Lock()
+	defer p.effectiveLock.Unlock()
+
+	p.effectiveDirty = true
+}
+
 // getEffectiveConfig returns the effective instance configuration, preferring the value cached
 // by refreshGitlabClient so that hot paths such as the API middleware and every slash command
 // avoid a KV round trip. It falls back to a live lookup while no definitive resolution has been
-// cached yet, which covers a storage failure during activation.
+// cached yet, or after a transient refresh failure marked the cache dirty.
 func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, error) {
 	p.effectiveLock.RLock()
-	effective, resolved := p.effective, p.effectiveResolved
+	effective, resolved, dirty := p.effective, p.effectiveResolved, p.effectiveDirty
 	p.effectiveLock.RUnlock()
 
-	if !resolved {
+	if !resolved || dirty {
 		resolvedEffective, err := p.resolveEffectiveConfig(config)
 		if err != nil {
+			if dirty && errors.Is(err, ErrNotConfigured) {
+				p.setEffective(nil, nil)
+				return nil, ErrNotConfigured
+			}
+			// Keep serving the last known good configuration while the store is transiently unreadable.
+			if resolved && effective != nil {
+				return effective, nil
+			}
 			return nil, err
 		}
 
-		// Activation resolved nothing, so there is no client either. Adopt this resolution so
-		// callers that act on "configured" find a client built for the same instance.
+		// Adopt the fresh resolution and clear the dirty flag so subsequent calls hit the cache.
 		p.setEffective(resolvedEffective, gitlab.New(resolvedEffective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
 
 		return resolvedEffective, nil
@@ -476,10 +492,34 @@ func (p *Plugin) storeGitlabUserInfo(info *gitlab.UserInfo) error {
 	return nil
 }
 
+type storedUserToken struct {
+	*oauth2.Token
+	InstanceURL string `json:"instance_url,omitempty"`
+}
+
+func normalizeInstanceURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func (p *Plugin) currentEffectiveInstanceURL(config *configuration) string {
+	if config.UsePreregisteredApplication {
+		return normalizeInstanceURL(config.GitlabURL)
+	}
+	if effective, err := p.getEffectiveConfig(config); err == nil && effective != nil {
+		return normalizeInstanceURL(effective.GitlabURL)
+	}
+	return ""
+}
+
 func (p *Plugin) storeGitlabUserToken(userID string, token *oauth2.Token) error {
 	config := p.getConfiguration()
 
-	jsonToken, err := json.Marshal(token)
+	wrapped := storedUserToken{
+		Token:       token,
+		InstanceURL: p.currentEffectiveInstanceURL(config),
+	}
+
+	jsonToken, err := json.Marshal(wrapped)
 	if err != nil {
 		return err
 	}
@@ -590,6 +630,7 @@ func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResp
 func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token, *APIErrorResponse) {
 	config := p.getConfiguration()
 	var token oauth2.Token
+	stored := storedUserToken{Token: &token}
 
 	var tokenBytes []byte
 	err := p.client.KV.Get(userID+GitlabUserTokenKey, &tokenBytes)
@@ -612,11 +653,22 @@ func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token,
 		}
 	}
 
-	if err := json.Unmarshal([]byte(unencryptedToken), &token); err != nil {
+	if err := json.Unmarshal([]byte(unencryptedToken), &stored); err != nil {
 		return nil, &APIErrorResponse{ID: "", Message: "Unable to parse token.", StatusCode: http.StatusInternalServerError}
 	}
 
-	return &token, nil
+	if stored.InstanceURL != "" {
+		currentURL := p.currentEffectiveInstanceURL(config)
+		if currentURL != "" && normalizeInstanceURL(stored.InstanceURL) != currentURL {
+			return nil, &APIErrorResponse{
+				ID:         APIErrorIDNotConnected,
+				Message:    "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
+				StatusCode: http.StatusBadRequest,
+			}
+		}
+	}
+
+	return stored.Token, nil
 }
 
 func (p *Plugin) storeGitlabToUserIDMapping(gitlabUsername, userID string) error {
