@@ -50,7 +50,7 @@ func makeReencryptPlugin(t *testing.T, api *plugintest.API) *Plugin {
 func encryptedTokenWithKey(t *testing.T, key string) []byte {
 	t.Helper()
 	token := &oauth2.Token{AccessToken: "test-access-token", TokenType: "Bearer"}
-	tokenJSON, err := json.Marshal(token)
+	tokenJSON, err := json.Marshal(token) //nolint:gosec // test token
 	require.NoError(t, err)
 	encrypted, err := encrypt([]byte(key), string(tokenJSON))
 	require.NoError(t, err)
@@ -138,7 +138,7 @@ func TestUnpad_StrictValidation(t *testing.T) {
 		// of cases unpad rejects the garbage. On the ~0.4% chance that random garbage
 		// has valid PKCS7 padding, the result will not be valid JSON.
 		token := &oauth2.Token{AccessToken: "secret-token", TokenType: "Bearer"}
-		tokenJSON, marshalErr := json.Marshal(token)
+		tokenJSON, marshalErr := json.Marshal(token) //nolint:gosec // test token
 		require.NoError(t, marshalErr)
 		ciphertext, encErr := encrypt([]byte(testOldEncryptionKey), string(tokenJSON))
 		require.NoError(t, encErr)
@@ -607,7 +607,7 @@ func TestDisconnectGitlabAccount_FallbackWhenUserInfoMissing(t *testing.T) {
 	api.On("GetDirectChannel", testUserID, "bot-user-id").Return(&model.Channel{Id: "dm-ch"}, nil).Once()
 	api.On("CreatePost", mock.Anything).Return(&model.Post{}, nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	p.disconnectGitlabAccount(testUserID, disconnectReasonUser)
 
 	// The websocket disconnect event must still be published despite user info being missing.
 	api.AssertCalled(t, "PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything)
@@ -632,7 +632,7 @@ func TestDisconnectGitlabAccount_OnlyRemovesOwnedUsernameMapping(t *testing.T) {
 	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{}}, nil).Once()
 	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	p.disconnectGitlabAccount(testUserID, disconnectReasonUser)
 
 	api.AssertNotCalled(t, "KVSetWithOptions", testGitlabUsername+GitlabUsernameKey, mock.Anything, mock.Anything)
 	api.AssertExpectations(t)

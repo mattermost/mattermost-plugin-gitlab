@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,13 +172,12 @@ func (p *Plugin) makeReplacements(msg string, replacements []replacement, glClie
 	// Iterating the slice in reverse to preserve the replacement indices.
 	wg := new(sync.WaitGroup)
 	markdownForPermalink := make([]string, len(replacements))
-	for i := len(replacements) - 1; i >= 0; i-- {
+	for i, replacement := range slices.Backward(replacements) {
 		wg.Add(1)
-		go p.processReplacement(replacements[i], glClient, wg, markdownForPermalink, i)
+		go p.processReplacement(replacement, glClient, wg, markdownForPermalink, i)
 	}
 	wg.Wait()
-	for i := len(replacements) - 1; i >= 0; i-- {
-		r := replacements[i]
+	for i, r := range slices.Backward(replacements) {
 		if markdownForPermalink[i] != "" {
 			// Replace word in msg starting from r.index only once.
 			msg = msg[:r.index] + strings.Replace(msg[r.index:], r.word, markdownForPermalink[i], 1)
