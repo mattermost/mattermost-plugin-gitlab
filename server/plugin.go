@@ -582,20 +582,22 @@ func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResp
 
 	var gitlabTokenBytes []byte
 	err = p.client.KV.Get(userID+GitlabMigrationTokenKey, &gitlabTokenBytes)
-	if err != nil || gitlabTokenBytes == nil {
+	if err != nil {
+		return nil, &APIErrorResponse{ID: APIErrorIDKVError, Message: "Unable to read user info for KV migration.", StatusCode: http.StatusInternalServerError}
+	}
+	if gitlabTokenBytes == nil {
 		return p.getGitlabUserTokenByMattermostID(userID)
 	}
 
-	if err = json.Unmarshal(gitlabTokenBytes, &userInfo); err != nil {
+	if err = json.Unmarshal(gitlabTokenBytes, &userInfo); err != nil || userInfo.Token == nil {
 		return nil, &APIErrorResponse{ID: "", Message: "Unable to parse user info for KV migration.", StatusCode: http.StatusInternalServerError}
 	}
 
-	unencryptedToken, err := decrypt([]byte(config.EncryptionKey), userInfo.Token.AccessToken)
+	// Legacy entries store the access token as plain text after decryption.
+	userInfo.Token.AccessToken, err = decryptLegacyAccessToken(userInfo.Token.AccessToken, config)
 	if err != nil {
-		return nil, &APIErrorResponse{ID: "", Message: "Unable to decrypt token for KV migration.", StatusCode: http.StatusInternalServerError}
+		return nil, &APIErrorResponse{ID: APIErrorIDDecryptionFailed, Message: "Unable to decrypt token for KV migration.", StatusCode: http.StatusInternalServerError}
 	}
-
-	userInfo.Token.AccessToken = unencryptedToken
 
 	userInfoWithoutToken := &gitlab.UserInfo{
 		UserID:         userInfo.UserID,
@@ -620,36 +622,46 @@ func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResp
 	return userInfo.Token, nil
 }
 
+var legacyAccessTokenPattern = regexp.MustCompile(`^[!-~]+$`)
+
+func decryptLegacyAccessToken(encrypted string, config *configuration) (string, error) {
+	for _, key := range []string{config.EncryptionKey, config.PreviousEncryptionKey} {
+		if key == "" {
+			continue
+		}
+		if token, err := decrypt([]byte(key), encrypted); err == nil && legacyAccessTokenPattern.MatchString(token) {
+			return token, nil
+		}
+	}
+	return "", errors.New("unable to decode legacy access token")
+}
+
 func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token, *APIErrorResponse) {
 	config := p.getConfiguration()
-	var token oauth2.Token
-
 	var tokenBytes []byte
 	err := p.client.KV.Get(userID+GitlabUserTokenKey, &tokenBytes)
-	if err != nil || tokenBytes == nil {
+	if err != nil {
+		return nil, &APIErrorResponse{ID: APIErrorIDKVError, Message: "Unable to read access token.", StatusCode: http.StatusInternalServerError}
+	}
+	if tokenBytes == nil {
 		return nil, &APIErrorResponse{ID: APIErrorIDNotConnected, Message: "Must connect user account to GitLab first.", StatusCode: http.StatusBadRequest}
 	}
 
-	unencryptedToken, err := decrypt([]byte(config.EncryptionKey), string(tokenBytes))
-	if err != nil {
-		prevKey := config.PreviousEncryptionKey
-		if prevKey != "" {
-			if fallback, fbErr := decrypt([]byte(prevKey), string(tokenBytes)); fbErr == nil {
-				unencryptedToken = fallback
-				err = nil
-			}
+	// A successful decrypt alone does not guarantee a usable token.
+	for _, key := range []string{config.EncryptionKey, config.PreviousEncryptionKey} {
+		if key == "" {
+			continue
 		}
+		plain, err := decrypt([]byte(key), string(tokenBytes))
 		if err != nil {
-			p.client.Log.Warn("can't decrypt token", "err", err.Error())
-			return nil, &APIErrorResponse{ID: "", Message: "Unable to decrypt access token.", StatusCode: http.StatusInternalServerError}
+			continue
+		}
+		var token oauth2.Token
+		if json.Unmarshal([]byte(plain), &token) == nil && token.AccessToken != "" {
+			return &token, nil
 		}
 	}
-
-	if err := json.Unmarshal([]byte(unencryptedToken), &token); err != nil {
-		return nil, &APIErrorResponse{ID: "", Message: "Unable to parse token.", StatusCode: http.StatusInternalServerError}
-	}
-
-	return &token, nil
+	return nil, &APIErrorResponse{ID: APIErrorIDDecryptionFailed, Message: "Unable to decrypt access token.", StatusCode: http.StatusInternalServerError}
 }
 
 func (p *Plugin) storeGitlabToUserIDMapping(gitlabUsername, userID string) error {
@@ -747,6 +759,9 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 	}
 	if err := p.deleteGitlabUserToken(userID); err != nil {
 		p.client.Log.Warn("can't delete token in store", "err", err.Error, "userId", userID)
+	}
+	if err := p.client.KV.Delete(userID + GitlabMigrationTokenKey); err != nil {
+		p.client.Log.Warn("can't delete legacy token in store", "err", err.Error(), "userId", userID)
 	}
 	if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
 		p.client.Log.Warn("can't delete username in store", "err", err.Error, "username", userInfo.GitlabUsername)
@@ -1206,7 +1221,12 @@ func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, revokedToken *oauth2.
 	}
 
 	storedToken, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
-	if apiErr == nil && revokedToken != nil && storedToken.AccessToken != revokedToken.AccessToken {
+	if apiErr != nil {
+		unlock()
+		p.client.Log.Warn("Skipping disconnect because the stored GitLab token could not be verified", "user_id", info.UserID)
+		return
+	}
+	if revokedToken != nil && storedToken.AccessToken != revokedToken.AccessToken {
 		unlock()
 		p.client.Log.Debug("Revoked token was already replaced, keeping the current connection", "user_id", info.UserID)
 		return
@@ -1411,6 +1431,19 @@ func (p *Plugin) forceDisconnectUser(userID string) {
 	}
 }
 
+// A node can temporarily lack the right key during rotation. Leave the
+// connection intact so a later request can recover without reconnecting.
+func tokenReadError(apiErr *APIErrorResponse) *APIErrorResponse {
+	if apiErr.ID == APIErrorIDDecryptionFailed {
+		return &APIErrorResponse{
+			ID:         APIErrorIDNotConnected,
+			Message:    "Unable to read your GitLab token. Retry later. If the problem persists, run /gitlab disconnect and then /gitlab connect.",
+			StatusCode: http.StatusBadRequest,
+		}
+	}
+	return apiErr
+}
+
 // getOrRefreshToken returns a valid token for the user, refreshing it when it
 // is close to expiry. notifyOnRevoke controls whether the user is DM'd if the
 // token turns out to be revoked; pass false on automated paths (e.g. MCP) that
@@ -1418,11 +1451,11 @@ func (p *Plugin) forceDisconnectUser(userID string) {
 func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (*oauth2.Token, error) {
 	token, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
 
-	if apiErr != nil {
+	if apiErr != nil && apiErr.ID == APIErrorIDNotConnected {
 		token, apiErr = p.migrateGitlabToken(info.UserID)
-		if apiErr != nil {
-			return nil, apiErr
-		}
+	}
+	if apiErr != nil {
+		return nil, tokenReadError(apiErr)
 	}
 
 	if time.Until(token.Expiry) > tokenExpiryBuffer {
@@ -1439,7 +1472,7 @@ func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (
 
 	lockedToken, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
 	if apiErr != nil {
-		return nil, apiErr
+		return nil, tokenReadError(apiErr)
 	}
 
 	if time.Until(lockedToken.Expiry) > tokenExpiryBuffer {

@@ -626,6 +626,7 @@ func TestDisconnectGitlabAccount_OnlyRemovesOwnedUsernameMapping(t *testing.T) {
 	api.On("KVGet", testUserID+GitlabUserInfoKey).Return(marshaledUserInfo(t), nil).Once()
 	api.On("KVSetWithOptions", testUserID+GitlabUserInfoKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("KVSetWithOptions", testUserID+GitlabUserTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	// The username now belongs to another user, so the compare-and-delete does not match.
 	api.On("KVCompareAndDelete", testGitlabUsername+GitlabUsernameKey, []byte(testUserID)).Return(false, nil).Once()
 	api.On("KVSetWithOptions", fmt.Sprintf("%d%s", testGitlabUserID, GitlabIDUsernameKey), isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
@@ -636,4 +637,126 @@ func TestDisconnectGitlabAccount_OnlyRemovesOwnedUsernameMapping(t *testing.T) {
 
 	api.AssertNotCalled(t, "KVSetWithOptions", testGitlabUsername+GitlabUsernameKey, mock.Anything, mock.Anything)
 	api.AssertExpectations(t)
+}
+
+func marshaledLegacyUserInfo(t *testing.T, encryptionKey string) []byte {
+	t.Helper()
+	legacyAccessToken, err := encrypt([]byte(encryptionKey), "legacy-access-token")
+	require.NoError(t, err)
+	legacyInfo := struct {
+		gitlab.UserInfo
+		Token *oauth2.Token
+	}{
+		UserInfo: gitlab.UserInfo{
+			UserID:         testUserID,
+			GitlabUsername: testGitlabUsername,
+			GitlabUserID:   testGitlabUserID,
+		},
+		Token: &oauth2.Token{AccessToken: legacyAccessToken, TokenType: "Bearer"},
+	}
+	b, err := json.Marshal(legacyInfo)
+	require.NoError(t, err)
+	return b
+}
+
+func TestMigrateGitlabToken_FallsBackToPreviousKey(t *testing.T) {
+	api := &plugintest.API{}
+	p := makeReencryptPlugin(t, api)
+	p.configuration.PreviousEncryptionKey = testOldEncryptionKey
+	mockCommonLogCalls(api)
+
+	mutexKey := "mutex_" + testUserID + TokenMutexKey
+	api.On("KVSetWithOptions", mutexKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", mutexKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(marshaledLegacyUserInfo(t, testOldEncryptionKey), nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabUserInfoKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabUserTokenKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+
+	tok, apiErr := p.migrateGitlabToken(testUserID)
+	require.Nil(t, apiErr)
+	require.NotNil(t, tok)
+	assert.Equal(t, "legacy-access-token", tok.AccessToken)
+
+	api.AssertExpectations(t)
+}
+
+func TestDisconnectGitlabAccountDeletesLegacyToken(t *testing.T) {
+	api := &plugintest.API{}
+	p := makeReencryptPlugin(t, api)
+	mockCommonLogCalls(api)
+
+	mutexKey := "mutex_" + testUserID + ConnectMutexKey
+	api.On("KVSetWithOptions", mutexKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", mutexKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+
+	api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, nil).Once()
+	api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(marshaledLegacyUserInfo(t, testOldEncryptionKey), nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabUserInfoKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabUserTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("KVCompareAndDelete", testGitlabUsername+GitlabUsernameKey, []byte(testUserID)).Return(true, nil).Once()
+	api.On("KVSetWithOptions", fmt.Sprintf("%d%s", testGitlabUserID, GitlabIDUsernameKey), isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{}}, nil).Once()
+	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
+
+	p.disconnectGitlabAccount(testUserID)
+
+	api.AssertExpectations(t)
+}
+
+func TestGetOrRefreshToken_PreservesUnreadableConnection(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			api := &plugintest.API{}
+			p := makeReencryptPlugin(t, api)
+			mockCommonLogCalls(api)
+			tokenKey := testUserID + GitlabUserTokenKey
+			if legacy {
+				api.On("KVGet", tokenKey).Return(nil, nil).Once()
+				mutexKey := "mutex_" + testUserID + TokenMutexKey
+				api.On("KVSetWithOptions", mutexKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+				api.On("KVSetWithOptions", mutexKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+				api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(marshaledLegacyUserInfo(t, testOldEncryptionKey), nil).Once()
+			} else {
+				api.On("KVGet", tokenKey).Return(encryptedTokenWithKey(t, testOldEncryptionKey), nil).Once()
+			}
+			tok, err := p.getOrRefreshToken(&gitlab.UserInfo{UserID: testUserID}, true)
+			require.Nil(t, tok)
+			var apiErr *APIErrorResponse
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, APIErrorIDNotConnected, apiErr.ID)
+			assert.Contains(t, apiErr.Message, "/gitlab disconnect")
+			api.AssertExpectations(t)
+		})
+	}
+}
+
+func TestGetOrRefreshToken_KVFailureSkipsMigration(t *testing.T) {
+	api := &plugintest.API{}
+	p := makeReencryptPlugin(t, api)
+	api.On("KVGet", testUserID+GitlabUserTokenKey).Return(nil, model.NewAppError("test", "test.kv_error", nil, "kv error", 500)).Once()
+	tok, err := p.getOrRefreshToken(&gitlab.UserInfo{UserID: testUserID}, true)
+	require.Nil(t, tok)
+	var apiErr *APIErrorResponse
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, APIErrorIDKVError, apiErr.ID)
+	api.AssertExpectations(t)
+}
+
+func TestHandleRevokedTokenKeepsUnreadableConnection(t *testing.T) {
+	p, api, info, token := setupRevokedTokenTest(t)
+	p.configuration.EncryptionKey = testOldEncryptionKey
+	mockCommonLogCalls(api)
+
+	p.handleRevokedToken(info, token, true)
+
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserTokenKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserInfoKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "CreatePost", mock.Anything)
+}
+
+func TestDecryptRejectsEmptyToken(t *testing.T) {
+	_, err := decrypt([]byte(testNewEncryptionKey), "")
+	require.Error(t, err)
 }
