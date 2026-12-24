@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/xanzy/go-gitlab"
+
+	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
 func (w *webhook) HandleDeployment(ctx context.Context, event *gitlab.DeploymentEvent) ([]*HandleWebhook, error) {
@@ -49,29 +51,24 @@ func (w *webhook) handleChannelDeployment(ctx context.Context, event *gitlab.Dep
 	message += fmt.Sprintf("**Triggered By**: %s\n", senderGitlabUsername)
 	message += fmt.Sprintf("**Visit deployment [here](%s)** \n", event.DeployableURL)
 
-	toChannels := make([]string, 0)
 	subs := w.gitlabRetreiver.GetSubscribedChannelsForProject(
 		ctx, namespaceMetadata.Namespace,
 		namespaceMetadata.Project,
 		project.VisibilityLevel == PublicVisibilityLevel,
 		false,
 	)
-	for _, sub := range subs {
-		if !sub.Deployments() {
-			continue
-		}
-
-		toChannels = append(toChannels, sub.ChannelID)
+	values := map[string]string{
+		"status":                   event.Status,
+		"environment":              event.Environment,
+		"environment_external_url": event.EnvironmentExternalURL,
+		"ref":                      event.Ref,
+		"short_sha":                event.ShortSHA,
+		"commit_title":             event.CommitTitle,
+		"user":                     eventUserText(event.User, true),
+		"project":                  fullNamespacePath,
+		"project_url":              event.Project.WebURL,
+		"deployable_url":           event.DeployableURL,
+		"icon":                     deploymentIcon(event.Status),
 	}
-
-	if len(toChannels) > 0 {
-		res = append(res, &HandleWebhook{
-			From:       senderGitlabUsername,
-			Message:    message,
-			ToUsers:    []string{},
-			ToChannels: toChannels,
-		})
-	}
-
-	return res, nil
+	return messagesForSubs(subs, (*subscription.Subscription).Deployments, subscription.TemplateDeployments, message, values, senderGitlabUsername), nil
 }
