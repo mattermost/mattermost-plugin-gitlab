@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/pkg/errors"
 )
@@ -46,6 +47,10 @@ const (
 // opposed to the store being unreadable. Callers use it to tell a missing instance apart from
 // a storage failure, which must not be treated as "nothing is configured".
 var ErrInstanceNotFound = errors.New("instance not found")
+
+// ErrOAuthSecretRequiredForURLChange reports that a blank OAuth secret was submitted while
+// changing an instance's GitLab URL.
+var ErrOAuthSecretRequiredForURLChange = errors.New("Enter the OAuth secret for the new GitLab URL")
 
 func (p *Plugin) installInstance(instanceName string, config *InstanceConfiguration) error {
 	if config == nil {
@@ -136,15 +141,15 @@ func (p *Plugin) getInstance(instanceName string) (*InstanceConfiguration, error
 	return &config, nil
 }
 
-func (p *Plugin) uninstallInstance(instanceName string) error {
+func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, newDefault string, err error) {
 	var instanceNameList []string
 	if err := p.client.KV.Get(instanceConfigNameListKey, &instanceNameList); err != nil {
 		p.client.Log.Error("Failed to load instance name list while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to load instance name list")
+		return false, "", fmt.Errorf("failed to load instance name list")
 	}
 
 	if !slices.Contains(instanceNameList, instanceName) {
-		return fmt.Errorf("instance name '%s' not found in the list", instanceName)
+		return false, "", fmt.Errorf("instance name '%s' not found in the list", instanceName)
 	}
 
 	remaining := slices.DeleteFunc(slices.Clone(instanceNameList), func(s string) bool { return s == instanceName })
@@ -152,16 +157,16 @@ func (p *Plugin) uninstallInstance(instanceName string) error {
 	// Update DefaultInstanceName before mutating KV so a SavePluginConfig failure leaves the
 	// instance intact and allows the admin to retry uninstall cleanly.
 	if p.getConfiguration().DefaultInstanceName == instanceName {
-		nextDefault := ""
+		defaultChanged = true
 		if len(remaining) > 0 {
-			nextDefault = remaining[0]
+			newDefault = remaining[0]
 		}
-		if err := p.saveDefaultInstanceName(nextDefault); err != nil {
-			return fmt.Errorf("failed to update default instance: %w", err)
+		if err := p.saveDefaultInstanceName(newDefault); err != nil {
+			return false, "", fmt.Errorf("failed to update default instance: %w", err)
 		}
 	}
 
-	err := p.client.KV.SetAtomicWithRetries(instanceConfigMapKey, func(oldValue []byte) (any, error) {
+	err = p.client.KV.SetAtomicWithRetries(instanceConfigMapKey, func(oldValue []byte) (any, error) {
 		var instanceConfigMap map[string]InstanceConfiguration
 		if len(oldValue) > 0 {
 			if unmarshalErr := json.Unmarshal(oldValue, &instanceConfigMap); unmarshalErr != nil {
@@ -178,7 +183,7 @@ func (p *Plugin) uninstallInstance(instanceName string) error {
 	})
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance config map while uninstalling instance", "error", err)
-		return err
+		return false, "", err
 	}
 
 	err = p.client.KV.SetAtomicWithRetries(instanceConfigNameListKey, func(oldValue []byte) (any, error) {
@@ -192,18 +197,19 @@ func (p *Plugin) uninstallInstance(instanceName string) error {
 	})
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance name list while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to save updated instance name list")
+		return false, "", fmt.Errorf("failed to save updated instance name list")
 	}
 
 	// uninstallInstance only mutates the KV store; refresh in case the uninstalled instance was
 	// the default one.
 	p.refreshEffectiveInstance()
 
-	return nil
+	return defaultChanged, newDefault, nil
 }
 
 // updateInstance updates the URL and OAuth credentials of an existing named instance.
-// If config.GitlabOAuthClientSecret is empty, the existing secret is preserved atomically.
+// If config.GitlabOAuthClientSecret is empty, the existing secret is preserved atomically only
+// when GitlabURL is unchanged.
 func (p *Plugin) updateInstance(instanceName string, config *InstanceConfiguration) error {
 	if config == nil {
 		return errors.New("config is nil")
@@ -234,6 +240,9 @@ func (p *Plugin) updateInstance(instanceName string, config *InstanceConfigurati
 
 		updated := *config
 		if updated.GitlabOAuthClientSecret == "" {
+			if strings.TrimRight(updated.GitlabURL, "/") != strings.TrimRight(existing.GitlabURL, "/") {
+				return nil, ErrOAuthSecretRequiredForURLChange
+			}
 			updated.GitlabOAuthClientSecret = existing.GitlabOAuthClientSecret
 		}
 		if validateErr := updated.Validate(); validateErr != nil {

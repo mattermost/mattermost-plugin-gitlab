@@ -287,7 +287,7 @@ func (p *Plugin) handleEditInstance(args *model.CommandArgs, parameters []string
 		Dialog: model.Dialog{
 			CallbackId:       "edit_instance",
 			Title:            "Edit GitLab Instance",
-			IntroductionText: fmt.Sprintf("Editing instance **%s**.\n\n*Note: Changing the GitLab URL or OAuth application may require users to `/gitlab disconnect` and reconnect.*", instanceName),
+			IntroductionText: fmt.Sprintf("Editing instance **%s**.\n\n*Note: If you change the GitLab URL, you must enter the OAuth secret for the new host. Connected users will need to run `/gitlab disconnect` and reconnect, as existing tokens are only valid for the previous host.*", instanceName),
 			State:            instanceName,
 			SubmitLabel:      "Save",
 			Elements: []model.DialogElement{
@@ -313,7 +313,7 @@ func (p *Plugin) handleEditInstance(args *model.CommandArgs, parameters []string
 					Type:        "text",
 					SubType:     "password",
 					Optional:    true,
-					Placeholder: "Leave blank to keep existing secret",
+					Placeholder: "Leave blank to keep existing secret (URL unchanged)",
 				},
 			},
 		},
@@ -333,12 +333,21 @@ func (p *Plugin) handleUnInstallInstance(args *model.CommandArgs, parameters []s
 	}
 	instanceName := strings.TrimSpace(strings.Join(parameters, " "))
 
-	err := p.uninstallInstance(instanceName)
+	defaultChanged, newDefault, err := p.uninstallInstance(instanceName)
 	if err != nil {
 		return p.getCommandResponse(args, err.Error(), true), nil
 	}
 
-	return p.getCommandResponse(args, fmt.Sprintf("Instance '%s' has been uninstalled.", instanceName), true), nil
+	msg := fmt.Sprintf("Instance '%s' has been uninstalled.", instanceName)
+	if defaultChanged {
+		if newDefault != "" {
+			msg = fmt.Sprintf("Instance '%s' has been uninstalled. '%s' is now the default instance.", instanceName, newDefault)
+		} else {
+			msg = fmt.Sprintf("Instance '%s' has been uninstalled. No instances remain.", instanceName)
+		}
+	}
+
+	return p.getCommandResponse(args, msg, true), nil
 }
 
 func (p *Plugin) handleSetDefaultInstance(args *model.CommandArgs, parameters []string) (*model.CommandResponse, *model.AppError) {

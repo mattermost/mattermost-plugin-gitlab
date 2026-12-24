@@ -1167,7 +1167,7 @@ func TestInstanceCommands(t *testing.T) {
 			})).Return(nil).Once()
 
 			_, _ = p.handleUnInstallInstance(args, []string{"production"})
-			assert.Contains(t, *msg, "Instance 'production' has been uninstalled.")
+			assert.Equal(t, "Instance 'production' has been uninstalled. No instances remain.", *msg)
 			require.NotNil(t, savedConfig)
 			assert.Equal(t, "", savedConfig["defaultinstancename"])
 		})
@@ -1188,7 +1188,7 @@ func TestInstanceCommands(t *testing.T) {
 			})).Return(nil).Once()
 
 			_, _ = p.handleUnInstallInstance(args, []string{"production"})
-			assert.Contains(t, *msg, "Instance 'production' has been uninstalled.")
+			assert.Equal(t, "Instance 'production' has been uninstalled. 'staging' is now the default instance.", *msg)
 			require.NotNil(t, savedConfig)
 			assert.Equal(t, "staging", savedConfig["defaultinstancename"])
 		})
@@ -1202,7 +1202,7 @@ func TestInstanceCommands(t *testing.T) {
 			p.configuration.DefaultInstanceName = "production"
 
 			_, _ = p.handleUnInstallInstance(args, []string{"staging"})
-			assert.Contains(t, *msg, "Instance 'staging' has been uninstalled.")
+			assert.Equal(t, "Instance 'staging' has been uninstalled.", *msg)
 			api.AssertNotCalled(t, "SavePluginConfig", mock.Anything)
 		})
 		t.Run("leaves KV intact when updating DefaultInstanceName fails so retry can succeed", func(t *testing.T) {

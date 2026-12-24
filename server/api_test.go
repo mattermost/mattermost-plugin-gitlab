@@ -884,7 +884,7 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
 	})
 
-	t.Run("preserves existing secret when client_secret is blank", func(t *testing.T) {
+	t.Run("preserves existing secret when client_secret is blank and URL is unchanged", func(t *testing.T) {
 		p, api := setupPlugin(t, true)
 		var savedMap map[string]InstanceConfiguration
 		api.On("KVSetWithOptions", instanceConfigMapKey, mock.MatchedBy(func(raw []byte) bool {
@@ -892,6 +892,28 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 		api.On("SendEphemeralPost", "user_id", mock.Anything).Return(&model.Post{}).Once()
 
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			ChannelId: "channel_id",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.example.com",
+				"client_id":     newID,
+				"client_secret": "",
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		assert.Equal(t, "https://gitlab.example.com", savedMap["production"].GitlabURL)
+		assert.Equal(t, newID, savedMap["production"].GitlabOAuthClientID)
+		assert.Equal(t, validSecret, savedMap["production"].GitlabOAuthClientSecret)
+	})
+
+	t.Run("requires client_secret when gitlab_url changes", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
 		body, _ := json.Marshal(model.SubmitDialogRequest{
 			State:     "production",
 			ChannelId: "channel_id",
@@ -907,9 +929,11 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 
 		p.ServeHTTP(nil, w, r)
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
-		assert.Equal(t, "https://gitlab.new.example.com", savedMap["production"].GitlabURL)
-		assert.Equal(t, newID, savedMap["production"].GitlabOAuthClientID)
-		assert.Equal(t, validSecret, savedMap["production"].GitlabOAuthClientSecret)
+
+		var resp model.SubmitDialogResponse
+		require.NoError(t, json.NewDecoder(w.Result().Body).Decode(&resp))
+		assert.Equal(t, ErrOAuthSecretRequiredForURLChange.Error(), resp.Errors["client_secret"])
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	t.Run("updates secret when new client_secret is provided", func(t *testing.T) {
@@ -1024,7 +1048,7 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 			Submission: map[string]any{
 				"gitlab_url":    "https://gitlab.new.example.com",
 				"client_id":     newID,
-				"client_secret": "",
+				"client_secret": newSecret,
 			},
 		})
 		w := httptest.NewRecorder()
@@ -1034,7 +1058,7 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 		p.ServeHTTP(nil, w, r)
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
 		assert.Equal(t, "https://gitlab.new.example.com", savedMap["production"].GitlabURL)
-		assert.Equal(t, validSecret, savedMap["production"].GitlabOAuthClientSecret)
+		assert.Equal(t, newSecret, savedMap["production"].GitlabOAuthClientSecret)
 		assert.Equal(t, "https://staging-v2.gitlab.example.com", savedMap["staging"].GitlabURL)
 	})
 }

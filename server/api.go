@@ -1236,6 +1236,14 @@ func (p *Plugin) handleEditInstanceDialog(c *Context, w http.ResponseWriter, r *
 		GitlabOAuthClientSecret: clientSecret,
 	}
 	if err := p.updateInstance(instanceName, updated); err != nil {
+		if errors.Is(err, ErrOAuthSecretRequiredForURLChange) {
+			p.writeDialogResponse(w, &model.SubmitDialogResponse{
+				Errors: map[string]string{
+					"client_secret": ErrOAuthSecretRequiredForURLChange.Error(),
+				},
+			})
+			return
+		}
 		p.writeDialogResponse(w, &model.SubmitDialogResponse{Error: err.Error()})
 		return
 	}
