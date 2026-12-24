@@ -11,7 +11,7 @@ A GitLab plugin for Mattermost. This plugin supports a two-way integration betwe
 
 Originally developed by [Romain Maneschi](https://github.com/manland). This project is a fork of the [mattermost-plugin-github](https://github.com/mattermost/mattermost-plugin-github). Thanks to all contributors of it.
 
-See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration.
+See the [Mattermost Product Documentation](https://docs.mattermost.com/integrations-guide/gitlab) for details on installing, configuring, enabling, and using this Mattermost integration. Self-hosted setup, user steps, and CI notify posts are also documented in [docs/](docs/README.md).
 
 ## Feature summary of GitLab to Mattermost notifications
 
@@ -35,6 +35,7 @@ You can specify which events trigger a notification. They can see:
 - deployments - includes deployment status updates
 - releases - includes release published notifications
 - jobs - includes CI/CD job notifications
+- notify - a pipeline job posts its own message through the plugin webhook. Setup, templates, and artifact examples are in [docs/ci-notify.md](docs/ci-notify.md).
 - label:"<labelname>" - must include "merges" or "issues" in feature list when using a label
 - Defaults to "merges,issues,tag"
 
@@ -44,7 +45,7 @@ Each user in Mattermost is connected with their own personal GitLab account. Use
 
 ### Sidebar buttons
 
-Team members can stay up-to-date with how many reviews, todos, assigned issues, and assigned merge requests they have by using buttons in the Mattermost sidebar.
+Team members can stay up-to-date with how many reviews, todos, assigned issues, and assigned merge requests they have by using buttons in the Mattermost sidebar. System admins can hide these buttons by turning off **Display Notification Counters in Left Sidebar** in the plugin settings.
 
 ## Development
   

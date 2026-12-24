@@ -5,8 +5,11 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/pkg/errors"
 )
 
@@ -73,39 +76,58 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 		return fmt.Errorf("failed to load instance config map")
 	}
 
-	setAsDefaultInstance := false
+	setAsDefaultInstance := instanceConfigMap == nil
 
-	if instanceConfigMap == nil {
-		instanceConfigMap = make(map[string]InstanceConfiguration)
-		setAsDefaultInstance = true
+	updatedConfigMap := maps.Clone(instanceConfigMap)
+	if updatedConfigMap == nil {
+		updatedConfigMap = make(map[string]InstanceConfiguration)
 	}
+	updatedConfigMap[instanceName] = *config
 
-	instanceConfigMap[instanceName] = *config
-
-	_, err = p.client.KV.Set(instanceConfigMapKey, instanceConfigMap)
+	_, err = p.client.KV.Set(instanceConfigMapKey, updatedConfigMap)
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance config map while installing instance", "error", err)
 		return fmt.Errorf("failed to save updated instance config map")
 	}
 
-	instanceNameList = append(instanceNameList, instanceName)
-	_, err = p.client.KV.Set(instanceConfigNameListKey, instanceNameList)
+	updatedNameList := append(slices.Clone(instanceNameList), instanceName)
+	_, err = p.client.KV.Set(instanceConfigNameListKey, updatedNameList)
 	if err != nil {
 		p.client.Log.Error("Failed to save updated instance name list while installing instance", "error", err)
+		p.undoInstanceWrite(instanceConfigMapKey, updatedConfigMap, instanceConfigMap)
 		return fmt.Errorf("failed to save updated instance name list")
 	}
 
 	if setAsDefaultInstance {
-		if err := p.setDefaultInstance(instanceName); err != nil {
+		// Skip setDefaultInstance's existence check: KV reads can hit a replica that doesn't have
+		// the instance yet.
+		if err := p.saveDefaultInstanceName(instanceName); err != nil {
+			p.undoInstanceWrite(instanceConfigMapKey, updatedConfigMap, instanceConfigMap)
+			p.undoInstanceWrite(instanceConfigNameListKey, updatedNameList, instanceNameList)
 			return fmt.Errorf("failed to set default instance: %w", err)
 		}
 	}
 
 	// installInstance only mutates the KV store; refresh here since OnConfigurationChange won't
-	// run unless setDefaultInstance also changed plugin settings.
+	// run unless saveDefaultInstanceName also changed plugin settings.
 	p.refreshEffectiveInstance()
 
 	return nil
+}
+
+// undoInstanceWrite puts back the previous value of a key after a failed install, unless another
+// operation has changed it since this install wrote it.
+func (p *Plugin) undoInstanceWrite(key string, written, previous any) {
+	if reflect.ValueOf(previous).IsNil() {
+		previous = nil // an untyped nil deletes the key
+	}
+
+	restored, err := p.client.KV.Set(key, previous, pluginapi.SetAtomic(written))
+	if err != nil {
+		p.client.Log.Error("Failed to undo instance write after failed install", "key", key, "error", err)
+	} else if !restored {
+		p.client.Log.Warn("Skipped undoing instance write after failed install, the value has since changed", "key", key)
+	}
 }
 
 func (p *Plugin) getInstance(instanceName string) (*InstanceConfiguration, error) {
@@ -190,7 +212,11 @@ func (p *Plugin) setDefaultInstance(instanceName string) error {
 		return fmt.Errorf("instance '%s' does not exist", instanceName)
 	}
 
-	config := p.getConfiguration()
+	return p.saveDefaultInstanceName(instanceName)
+}
+
+func (p *Plugin) saveDefaultInstanceName(instanceName string) error {
+	config := p.getConfiguration().Clone()
 	config.DefaultInstanceName = instanceName
 	config.sanitize()
 

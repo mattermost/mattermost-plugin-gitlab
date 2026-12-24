@@ -69,6 +69,8 @@ export const getSidebarData = createSelector(
 
 export const isCreateIssueModalVisible = (state: GlobalState) => getPluginState(state).isCreateIssueModalVisible;
 
+export const getMessageTemplateModal = (state: GlobalState) => getPluginState(state).messageTemplateModal;
+
 export const isAttachCommentToIssueModalVisible = (state: GlobalState) => getPluginState(state).isAttachCommentToIssueModalVisible;
 
 export const getCreateIssueModalContents = (state: GlobalState) => {
@@ -92,6 +94,8 @@ export const getAttachCommentModalContents = (state: GlobalState) => {
 export const getYourProjects = (state: GlobalState) => getPluginState(state).yourProjects;
 
 export const getConnected = (state: GlobalState) => getPluginState(state).connected;
+
+export const getEnableLeftSidebar = (state: GlobalState) => getPluginState(state).enableLeftSidebar;
 
 export const getConnectedGitlabUrl = (state: GlobalState) => getPluginState(state).gitlabURL;
 

@@ -28,6 +28,13 @@ export type GitlabIssue = {
     web_url: string;
 };
 
+export type GitlabIssueDetail = GitlabIssue & {
+    description: string;
+    labels: string[];
+    assignees: Array<{username: string}>;
+    milestone: {title: string} | null;
+};
+
 export type GitlabMergeRequest = {
     id: number;
     iid: number;
@@ -103,8 +110,31 @@ export class GitlabApi {
         });
     }
 
+    // A background job grants a new group member access to the group's projects, so
+    // the member can still get a 404 for the project right after addMember returns.
+    async waitForProjectAccess(projectId: number) {
+        await this.poll(`access to project ${projectId}`, async () => {
+            const response = await this.send('GET', `/projects/${projectId}`);
+            const body = await response.text();
+            if (response.status === 404) {
+                return false;
+            }
+            if (!response.ok) {
+                throw new Error(`GET /projects/${projectId} failed (${response.status}): ${body}`);
+            }
+            return true;
+        });
+    }
+
     async createLabel(projectId: number, name: string) {
         await this.request('POST', `/projects/${projectId}/labels`, {name, color: '#428BCA'});
+    }
+
+    // The plugin's milestone selector lists the project's milestones plus those of its
+    // parent groups (listAllProjectMilestones in server/gitlab/api.go), so a group
+    // milestone also covers the inherited case.
+    async createGroupMilestone(groupId: number, title: string) {
+        await this.request('POST', `/groups/${groupId}/milestones`, {title});
     }
 
     async createIssue(projectId: number, title: string, options: IssueOptions = {}): Promise<GitlabIssue> {
@@ -135,6 +165,11 @@ export class GitlabApi {
 
     async listIssues(projectId: number): Promise<Array<GitlabIssue & {description: string}>> {
         return this.request('GET', `/projects/${projectId}/issues?per_page=100`);
+    }
+
+    async findIssue(projectId: number, title: string): Promise<GitlabIssueDetail | undefined> {
+        const issues = await this.request<GitlabIssueDetail[]>('GET', `/projects/${projectId}/issues?per_page=100`);
+        return issues.find((issue) => issue.title === title);
     }
 
     async listIssueComments(projectId: number, iid: number): Promise<Array<{body: string; system: boolean}>> {
@@ -316,6 +351,10 @@ export class GitlabApi {
             page = response.headers.get('x-next-page') ?? '';
         }
         return items;
+    }
+
+    async getProjectVariable(projectId: number, key: string) {
+        return this.request<{key: string; value: string}>('GET', `/projects/${projectId}/variables/${encodeURIComponent(key)}`);
     }
 
     private async request<T>(method: string, apiPath: string, body?: unknown): Promise<T> {

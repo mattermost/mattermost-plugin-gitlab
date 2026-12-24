@@ -1,9 +1,11 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {ClientConfig} from '@mattermost/types/config';
+import {UserProfile} from '@mattermost/types/users';
 import {getFullName} from 'mattermost-redux/utils/user_utils';
 
-export function displayUsernameForUser(user, config) {
+export function displayUsernameForUser(user: UserProfile | null | undefined, config: Partial<ClientConfig>): string {
     if (user) {
         const nameFormat = config.TeammateNameDisplay;
         let name = user.username;
@@ -19,10 +21,10 @@ export function displayUsernameForUser(user, config) {
     return '';
 }
 
-export function getErrorMessage(str) {
+export function getErrorMessage(str: string): string {
     try {
         const parsed = JSON.parse(str);
-        return parsed.message;
+        return typeof parsed?.message === 'string' ? parsed.message : str;
     } catch (e) {
         return str;
     }

@@ -84,12 +84,28 @@
                 "default": null
             },
             {
+                "key": "EnableLeftSidebar",
+                "display_name": "Display Notification Counters in Left Sidebar",
+                "type": "bool",
+                "help_text": "When false, the counters showing the user how many open/assigned issues and merge requests they have in GitLab will not be shown in the left sidebar.",
+                "placeholder": "",
+                "default": true
+            },
+            {
                 "key": "EnablePrivateRepo",
                 "display_name": "Enable Private Repositories:",
                 "type": "bool",
                 "help_text": "(Optional) Allow the plugin to work with private repositories for subscriptions.",
                 "placeholder": "",
                 "default": null
+            },
+            {
+                "key": "EnableNotify",
+                "display_name": "Enable Notify Posts:",
+                "type": "bool",
+                "help_text": "Let a CI job post a saved notify message. This stays off until you turn it on. Direct messages and group messages cannot subscribe to notify.",
+                "placeholder": "",
+                "default": false
             },
             {
                 "key": "EnableChildPipelineNotifications",

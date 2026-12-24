@@ -29,14 +29,18 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	GitlabURL                        string `json:"gitlaburl"`
-	GitlabOAuthClientID              string `json:"gitlaboauthclientid"`
-	GitlabOAuthClientSecret          string `json:"gitlaboauthclientsecret"`
-	DefaultInstanceName              string `json:"defaultinstancename"`
-	WebhookSecret                    string `json:"webhooksecret"`
-	EncryptionKey                    string `json:"encryptionkey"`
-	GitlabGroup                      string `json:"gitlabgroup"`
-	EnablePrivateRepo                bool   `json:"enableprivaterepo"`
+	GitlabURL               string `json:"gitlaburl"`
+	GitlabOAuthClientID     string `json:"gitlaboauthclientid"`
+	GitlabOAuthClientSecret string `json:"gitlaboauthclientsecret"`
+	DefaultInstanceName     string `json:"defaultinstancename"`
+	WebhookSecret           string `json:"webhooksecret"`
+	EncryptionKey           string `json:"encryptionkey"`
+	GitlabGroup             string `json:"gitlabgroup"`
+	EnableLeftSidebar       bool   `json:"enableleftsidebar"`
+	EnablePrivateRepo       bool   `json:"enableprivaterepo"`
+	// EnableNotify is the opt-in for CI notify posts. It stays off so an upgrade
+	// does not start accepting those posts until an admin turns it on.
+	EnableNotify                     bool   `json:"enablenotify"`
 	EnableCodePreview                string `json:"enablecodepreview"`
 	UsePreregisteredApplication      bool   `json:"usepreregisteredapplication"`
 	EnableChildPipelineNotifications bool   `json:"enablechildpipelinenotifications"`
@@ -264,18 +268,18 @@ func (p *Plugin) refreshGitlabClient() {
 
 	if config.UsePreregisteredApplication {
 		effective := &effectiveConfig{GitlabURL: config.GitlabURL}
-		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
+		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed), true)
 		return
 	}
 
 	effective, err := p.resolveEffectiveConfig(config)
 	switch {
 	case err == nil:
-		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
+		p.setEffective(effective, gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed), isDefinitive(config, effective))
 	case errors.Is(err, ErrNotConfigured):
 		// Nothing is configured, so report that, but keep the existing client: rebuilding it
 		// from legacy settings would aim it at a host the stored tokens were not issued for.
-		p.setEffective(nil, nil)
+		p.setEffective(nil, nil, isDefinitive(config, nil))
 	default:
 		// The instance store is unreadable, leaving the effective instance unknown. Keep the
 		// last known good state and retry on the next refresh.
