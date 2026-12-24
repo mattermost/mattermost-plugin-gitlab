@@ -1628,3 +1628,36 @@ func TestSettingsCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSubscriptionLabelsEmptySearchLoadsAll(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	mockedClient := mocks.NewMockGitlab(mockCtrl)
+
+	p := new(Plugin)
+	p.configuration = &configuration{
+		EncryptionKey: testEncryptionKey,
+	}
+	encryptedToken, err := encrypt([]byte(testEncryptionKey), testGitlabToken)
+	require.NoError(t, err)
+
+	api := &plugintest.API{}
+	api.On("KVGet", "_usertoken").Return([]byte(encryptedToken), nil)
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	// Only one unfiltered fetch should happen for the quote-only label; the missing label
+	// must be rejected from that loaded catalogue without making another API call.
+	mockedClient.EXPECT().GetGroupLabels(gomock.Any(), gomock.Any(), "group", "", gomock.Any()).
+		Return([]*gitLabAPI.GroupLabel{{Name: `"`}}, nil).Times(1)
+
+	err = p.validateSubscriptionLabels(
+		context.Background(),
+		mockedClient,
+		&gitlab.UserInfo{},
+		"",
+		"group",
+		`issues,label:"\"",label:"missing"`,
+		false,
+	)
+	require.EqualError(t, err, `the label "missing" does not exist in group`)
+}

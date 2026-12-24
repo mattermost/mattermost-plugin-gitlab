@@ -1216,6 +1216,9 @@ func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gi
 			if fetchErr != nil {
 				return fetchErr
 			}
+			if search == "" {
+				loadedAll = true
+			}
 			found := false
 			for _, l := range groupLabels {
 				existingLabels = append(existingLabels, l.Name)
@@ -1223,7 +1226,7 @@ func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gi
 					found = true
 				}
 			}
-			if !found && search != "" {
+			if !found && !loadedAll {
 				// GitLab's label search is fuzzy (it squishes whitespace and drops terms shorter than 3 chars),
 				// so fall back once to an unfiltered fetch before reporting a label as missing.
 				allLabels, fetchErr := gitlabClient.GetGroupLabels(ctx, info, fullPath, "", token)
