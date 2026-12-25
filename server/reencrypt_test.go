@@ -598,6 +598,7 @@ func TestDisconnectGitlabAccount_FallbackWhenUserInfoMissing(t *testing.T) {
 	api.On("KVSetWithOptions", "mutex_"+testUserID+ConnectMutexKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("KVSetWithOptions", "mutex_"+testUserID+ConnectMutexKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 
+	api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	// forceDisconnectUser best-effort cleanup (no user info available).
 	api.On("KVSetWithOptions", testUserID+GitlabUserTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("KVSetWithOptions", testUserID+GitlabUserInfoKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()

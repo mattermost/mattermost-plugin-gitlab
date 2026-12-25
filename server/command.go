@@ -485,6 +485,9 @@ func (p *Plugin) handleMe(ctx context.Context, args *model.CommandArgs, paramete
 		return nil
 	})
 	if err != nil {
+		if apiErr, ok := err.(*APIErrorResponse); ok && apiErr.ID == APIErrorIDNotConnected {
+			return p.getCommandResponse(args, apiErr.Message, true), nil
+		}
 		return p.getCommandResponse(args, "Encountered an error getting your GitLab profile.", true), nil
 	}
 

@@ -742,6 +742,9 @@ func (p *Plugin) disconnectGitlabAccount(userID string) {
 // for userID, or after failing to acquire it.
 func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 	userInfo, apiErr := p.getGitlabUserInfoByMattermostID(userID)
+	if err := p.client.KV.Delete(userID + GitlabMigrationTokenKey); err != nil {
+		p.client.Log.Warn("can't delete legacy token in store", "err", err.Error(), "userId", userID)
+	}
 	if apiErr != nil {
 		p.client.Log.Warn("can't get GitLab user info from mattermost id, attempting best-effort cleanup",
 			"err", apiErr.Message, "user_id", userID)
@@ -759,9 +762,6 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 	}
 	if err := p.deleteGitlabUserToken(userID); err != nil {
 		p.client.Log.Warn("can't delete token in store", "err", err.Error, "userId", userID)
-	}
-	if err := p.client.KV.Delete(userID + GitlabMigrationTokenKey); err != nil {
-		p.client.Log.Warn("can't delete legacy token in store", "err", err.Error(), "userId", userID)
 	}
 	if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
 		p.client.Log.Warn("can't delete username in store", "err", err.Error, "username", userInfo.GitlabUsername)
