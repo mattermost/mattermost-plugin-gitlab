@@ -531,8 +531,8 @@ func (p *Plugin) handleIssue(ctx context.Context, args *model.CommandArgs, param
 
 func (p *Plugin) handleMe(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {
 	var gitUser *gitlabLib.User
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetUserDetails(ctx, info, token)
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetUserDetails(ctx, info, token)
 		if err != nil {
 			return err
 		}
@@ -644,8 +644,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 
 		namespace := parameters[1]
 		var group, project string
-		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			respGroup, respProject, _, err := p.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
+		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			respGroup, respProject, _, err := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 			if err != nil {
 				return err
 			}
@@ -663,8 +663,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 
 		var webhookInfo []*gitlab.WebhookInfo
 		if project != "" {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetProjectHooks(ctx, info, token, group, project)
+			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+				resp, err := client.GetProjectHooks(ctx, info, token, group, project)
 				if err != nil {
 					return err
 				}
@@ -681,8 +681,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 				return err.Error()
 			}
 		} else {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetGroupHooks(ctx, info, token, group)
+			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+				resp, err := client.GetGroupHooks(ctx, info, token, group)
 				if err != nil {
 					return err
 				}
@@ -747,8 +747,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 
 		namespace := parameters[1]
 		var group, project string
-		namespaceErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			respGroup, respProject, _, err := p.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
+		namespaceErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			respGroup, respProject, _, err := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 			if err != nil {
 				return err
 			}
@@ -779,7 +779,7 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			return err.Error()
 		}
 
-		newWebhook, err := p.createHook(ctx, p.getGitlabClient(), info, group, project, hookOptions)
+		newWebhook, err := p.createHook(ctx, info, group, project, hookOptions)
 		if err != nil {
 			auditRec.AddErrorDesc(err.Error())
 			if errors.Is(err, gitlab.ErrForbidden) {
@@ -899,9 +899,9 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 
 	var project *gitlabLib.Project
 	var getProjectError error
-	err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 		//nolint:govet // Ignore variable shadowing warning
-		resp, err := p.getGitlabClient().GetProject(ctx, info, token, owner, strings.Join(remainingPath, "/"))
+		resp, err := client.GetProject(ctx, info, token, owner, strings.Join(remainingPath, "/"))
 		if err != nil {
 			getProjectError = err
 		} else {
@@ -921,9 +921,9 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 	} else {
 		var group *gitlabLib.Group
 		var getGroupError error
-		err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 			//nolint:govet // Ignore variable shadowing warning
-			resp, err := p.getGitlabClient().GetGroup(ctx, info, token, owner, strings.Join(remainingPath, "/"))
+			resp, err := client.GetGroup(ctx, info, token, owner, strings.Join(remainingPath, "/"))
 			if err != nil {
 				getGroupError = err
 			} else {
@@ -970,12 +970,15 @@ func (p *Plugin) subscriptionsListCommand(channelID string) string {
 
 // subscriptionsAddCommand subscripes to A GitLab Project
 func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserInfo, config *configuration, fullPath, channelID, features string) string {
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// target against one GitLab host and validate on another.
-	gitlabClient := p.getGitlabClient()
+	// Pin one snapshot for the whole operation so a concurrent instance change can't resolve the
+	// target against one GitLab host and validate or send tokens against another.
+	snapshot, snapErr := p.getEffectiveSnapshot(config)
+	if snapErr != nil {
+		return snapErr.Error()
+	}
 	var namespace, project string
 	var isUser bool
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		respGroup, respProject, respIsUser, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, fullPath, config.EnablePrivateRepo)
 		if err != nil {
 			return err
@@ -1011,7 +1014,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 			return msg
 		}
 	} else if wantsConfidential {
-		groupAccessErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		groupAccessErr := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 			_, groupErr := gitlabClient.GetGroup(ctx, info, token, namespace, "")
 			return groupErr
 		})
@@ -1022,7 +1025,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 		}
 	}
 
-	if labelErr := p.validateSubscriptionLabels(ctx, gitlabClient, info, project, namespaceFromGroupAndProject(namespace, project), features, isUser); labelErr != nil {
+	if labelErr := p.validateSubscriptionLabels(ctx, snapshot, info, project, namespaceFromGroupAndProject(namespace, project), features, isUser); labelErr != nil {
 		return labelErr.Error()
 	}
 
@@ -1030,7 +1033,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 		p.effectiveLock.RLock()
 		defer p.effectiveLock.RUnlock()
 
-		if p.gitlabClient != gitlabClient {
+		if p.gitlabClient != snapshot.client {
 			return nil, nil, true
 		}
 
@@ -1086,7 +1089,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 
 // validateSubscriptionLabels verifies that all labels specified in features exist in the target project or group.
 // For confirmed personal user namespaces (which have no group-level labels in GitLab), label validation is skipped.
-func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, project, fullPath, features string, isUser bool) error {
+func (p *Plugin) validateSubscriptionLabels(ctx context.Context, snapshot *effectiveSnapshot, info *gitlab.UserInfo, project, fullPath, features string, isUser bool) error {
 	if isUser || !strings.Contains(features, "label:") {
 		return nil
 	}
@@ -1102,7 +1105,7 @@ func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gi
 	}
 
 	var existingLabels []string
-	if err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	if err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		if project != "" {
 			glLabels, fetchErr := gitlabClient.GetLabels(ctx, info, fullPath, token)
 			if fetchErr != nil {
@@ -1193,10 +1196,7 @@ func (p *Plugin) pipelinesCommand(ctx context.Context, parameters []string, chan
 // pipelineRunCommand run a pipeline in a project
 func (p *Plugin) pipelineRunCommand(ctx context.Context, namespace, ref, channelID string, info *gitlab.UserInfo) string {
 	var pipelineInfo *gitlab.PipelineInfo
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// project against one GitLab host and trigger the pipeline on another.
-	gitlabClient := p.getGitlabClient()
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		groupName, projectName, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, true)
 		if err != nil {
 			return err

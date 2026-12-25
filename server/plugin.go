@@ -90,9 +90,10 @@ type Plugin struct {
 	// effective is the last definitively resolved instance configuration, and is nil once
 	// resolution definitively reports that nothing is configured. effectiveResolved
 	// distinguishes that from never having resolved successfully.
-	effective         *effectiveConfig
-	effectiveResolved bool
-	effectiveDirty    bool
+	effective           *effectiveConfig
+	effectiveResolved   bool
+	effectiveDirty      bool
+	effectiveGeneration uint64
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
@@ -217,8 +218,8 @@ func (p *Plugin) MessageWillBePosted(c *plugin.Context, post *model.Post) (*mode
 	}
 
 	var glClient *gitlabLib.Client
-	if cErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GitlabConnect(*token)
+	if cErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GitlabConnect(*token)
 		if err != nil {
 			return err
 		}
@@ -264,6 +265,12 @@ func (p *Plugin) getGitlabClient() gitlab.Gitlab {
 	return p.gitlabClient
 }
 
+type effectiveSnapshot struct {
+	client      gitlab.Gitlab
+	effective   *effectiveConfig
+	instanceURL string
+}
+
 // setEffective stores the resolved instance configuration together with the client built from
 // it. A nil effective means resolution definitively reported that nothing is configured, in
 // which case the existing client is left alone rather than being rebuilt against a host the
@@ -275,6 +282,7 @@ func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab) 
 	p.effective = effective
 	p.effectiveResolved = true
 	p.effectiveDirty = false
+	p.effectiveGeneration++
 	if client != nil {
 		p.gitlabClient = client
 	}
@@ -285,6 +293,7 @@ func (p *Plugin) markEffectiveDirty() {
 	defer p.effectiveLock.Unlock()
 
 	p.effectiveDirty = true
+	p.effectiveGeneration++
 }
 
 // getEffectiveConfig returns the effective instance configuration, preferring the value cached
@@ -293,16 +302,43 @@ func (p *Plugin) markEffectiveDirty() {
 // cached yet, or after a transient refresh failure marked the cache dirty.
 func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, error) {
 	p.effectiveLock.RLock()
-	effective, resolved, dirty := p.effective, p.effectiveResolved, p.effectiveDirty
+	effective, resolved, dirty, gen := p.effective, p.effectiveResolved, p.effectiveDirty, p.effectiveGeneration
 	p.effectiveLock.RUnlock()
 
 	if !resolved || dirty {
 		resolvedEffective, err := p.resolveEffectiveConfig(config)
-		if err != nil {
-			if dirty && errors.Is(err, ErrNotConfigured) {
-				p.setEffective(nil, nil)
+		var newClient gitlab.Gitlab
+		if err == nil {
+			newClient = gitlab.New(resolvedEffective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed)
+		}
+
+		p.effectiveLock.Lock()
+		if p.effectiveGeneration != gen {
+			// A newer refresh or markEffectiveDirty superseded this lookup; discard our result.
+			curEffective, curResolved := p.effective, p.effectiveResolved
+			p.effectiveLock.Unlock()
+			if curEffective != nil {
+				return curEffective, nil
+			}
+			if curResolved {
 				return nil, ErrNotConfigured
 			}
+			if err != nil {
+				return nil, err
+			}
+			return resolvedEffective, nil
+		}
+
+		if err != nil {
+			if dirty && errors.Is(err, ErrNotConfigured) {
+				p.effective = nil
+				p.effectiveResolved = true
+				p.effectiveDirty = false
+				p.effectiveGeneration++
+				p.effectiveLock.Unlock()
+				return nil, ErrNotConfigured
+			}
+			p.effectiveLock.Unlock()
 			// Keep serving the last known good configuration while the store is transiently unreadable.
 			if resolved && effective != nil {
 				return effective, nil
@@ -311,7 +347,14 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 		}
 
 		// Adopt the fresh resolution and clear the dirty flag so subsequent calls hit the cache.
-		p.setEffective(resolvedEffective, gitlab.New(resolvedEffective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed))
+		p.effective = resolvedEffective
+		p.effectiveResolved = true
+		p.effectiveDirty = false
+		p.effectiveGeneration++
+		if newClient != nil {
+			p.gitlabClient = newClient
+		}
+		p.effectiveLock.Unlock()
 
 		return resolvedEffective, nil
 	}
@@ -323,7 +366,49 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 	return effective, nil
 }
 
-func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
+// getEffectiveSnapshot returns one consistent (client, effective, instanceURL) snapshot so
+// callers can validate a user's token host, refresh it, and issue API calls against the same host.
+func (p *Plugin) getEffectiveSnapshot(config *configuration) (*effectiveSnapshot, error) {
+	if config.UsePreregisteredApplication {
+		p.effectiveLock.RLock()
+		client := p.gitlabClient
+		p.effectiveLock.RUnlock()
+		return &effectiveSnapshot{
+			client:      client,
+			effective:   &effectiveConfig{GitlabURL: config.GitlabURL},
+			instanceURL: normalizeInstanceURL(config.GitlabURL),
+		}, nil
+	}
+
+	p.effectiveLock.RLock()
+	client, effective, resolved, dirty := p.gitlabClient, p.effective, p.effectiveResolved, p.effectiveDirty
+	p.effectiveLock.RUnlock()
+
+	if !resolved && !dirty && client != nil {
+		return &effectiveSnapshot{
+			client: client,
+		}, nil
+	}
+
+	// Ensure cache is resolved or retried if dirty before capturing the snapshot atomically.
+	_, err := p.getEffectiveConfig(config)
+
+	p.effectiveLock.RLock()
+	client, effective = p.gitlabClient, p.effective
+	p.effectiveLock.RUnlock()
+
+	if err == nil && effective != nil {
+		return &effectiveSnapshot{
+			client:      client,
+			effective:   effective,
+			instanceURL: normalizeInstanceURL(effective.GitlabURL),
+		}, nil
+	}
+
+	return nil, err
+}
+
+func (p *Plugin) oauthConfigForSnapshot(snapshot *effectiveSnapshot) (*oauth2.Config, error) {
 	config := p.getConfiguration()
 
 	scopes := []string{"api", "read_user"}
@@ -334,14 +419,13 @@ func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
 		return p.getOAuthConfigForChimeraApp(scopes, redirectURL), nil
 	}
 
-	effective, err := p.getEffectiveConfig(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve OAuth credentials: %w", err)
+	if snapshot == nil || snapshot.effective == nil {
+		return nil, fmt.Errorf("failed to resolve OAuth credentials: %w", ErrNotConfigured)
 	}
 
-	baseURL, err := url.Parse(effective.GitlabURL)
+	baseURL, err := url.Parse(snapshot.effective.GitlabURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse GitLab URL %q: %w", effective.GitlabURL, err)
+		return nil, fmt.Errorf("failed to parse GitLab URL %q: %w", snapshot.effective.GitlabURL, err)
 	}
 
 	authURL := *baseURL
@@ -350,8 +434,8 @@ func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
 	tokenURL.Path = path.Join(tokenURL.Path, "oauth", "token")
 
 	return &oauth2.Config{
-		ClientID:     effective.ClientID,
-		ClientSecret: effective.ClientSecret,
+		ClientID:     snapshot.effective.ClientID,
+		ClientSecret: snapshot.effective.ClientSecret,
 		Scopes:       scopes,
 		RedirectURL:  redirectURL,
 		Endpoint: oauth2.Endpoint{
@@ -359,6 +443,50 @@ func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
 			TokenURL: tokenURL.String(),
 		},
 	}, nil
+}
+
+func (p *Plugin) getOAuthConfigWithSnapshot() (*oauth2.Config, *effectiveSnapshot, error) {
+	config := p.getConfiguration()
+
+	if config.UsePreregisteredApplication {
+		snapshot, err := p.getEffectiveSnapshot(config)
+		if err != nil {
+			return nil, nil, err
+		}
+		conf, err := p.oauthConfigForSnapshot(snapshot)
+		return conf, snapshot, err
+	}
+
+	effective, err := p.getEffectiveConfig(config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to resolve OAuth credentials: %w", err)
+	}
+
+	p.effectiveLock.RLock()
+	client := p.gitlabClient
+	p.effectiveLock.RUnlock()
+
+	if client == nil || normalizeInstanceURL(client.GitlabURL()) != normalizeInstanceURL(effective.GitlabURL) {
+		client = gitlab.New(effective.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed)
+	}
+
+	snapshot := &effectiveSnapshot{
+		client:      client,
+		effective:   effective,
+		instanceURL: normalizeInstanceURL(effective.GitlabURL),
+	}
+
+	conf, err := p.oauthConfigForSnapshot(snapshot)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return conf, snapshot, nil
+}
+
+func (p *Plugin) getOAuthConfig() (*oauth2.Config, error) {
+	conf, _, err := p.getOAuthConfigWithSnapshot()
+	return conf, err
 }
 
 // canConnect checks whether the plugin has enough configuration to allow a user to connect,
@@ -511,12 +639,12 @@ func (p *Plugin) currentEffectiveInstanceURL(config *configuration) string {
 	return ""
 }
 
-func (p *Plugin) storeGitlabUserToken(userID string, token *oauth2.Token) error {
+func (p *Plugin) storeGitlabUserToken(userID string, token *oauth2.Token, instanceURL string) error {
 	config := p.getConfiguration()
 
 	wrapped := storedUserToken{
 		Token:       token,
-		InstanceURL: p.currentEffectiveInstanceURL(config),
+		InstanceURL: normalizeInstanceURL(instanceURL),
 	}
 
 	jsonToken, err := json.Marshal(wrapped)
@@ -616,7 +744,9 @@ func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResp
 		return nil, &APIErrorResponse{ID: "", Message: "Unable to store user info for KV migration.", StatusCode: http.StatusInternalServerError}
 	}
 
-	if err = p.storeGitlabUserToken(userInfo.UserID, userInfo.Token); err != nil {
+	// Legacy migration cannot recover which GitLab host issued the token, so leave it unbound
+	// rather than guessing the currently configured host.
+	if err = p.storeGitlabUserToken(userInfo.UserID, userInfo.Token, ""); err != nil {
 		return nil, &APIErrorResponse{ID: "", Message: "Unable to store token for KV migration.", StatusCode: http.StatusInternalServerError}
 	}
 
@@ -627,7 +757,7 @@ func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResp
 	return userInfo.Token, nil
 }
 
-func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token, *APIErrorResponse) {
+func (p *Plugin) getStoredGitlabUserTokenByMattermostID(userID string, expectedURL string) (*storedUserToken, *APIErrorResponse) {
 	config := p.getConfiguration()
 	var token oauth2.Token
 	stored := storedUserToken{Token: &token}
@@ -657,17 +787,23 @@ func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token,
 		return nil, &APIErrorResponse{ID: "", Message: "Unable to parse token.", StatusCode: http.StatusInternalServerError}
 	}
 
-	if stored.InstanceURL != "" {
-		currentURL := p.currentEffectiveInstanceURL(config)
-		if currentURL != "" && normalizeInstanceURL(stored.InstanceURL) != currentURL {
-			return nil, &APIErrorResponse{
-				ID:         APIErrorIDNotConnected,
-				Message:    "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
-				StatusCode: http.StatusBadRequest,
-			}
+	normalizedExpected := normalizeInstanceURL(expectedURL)
+	if normalizedExpected != "" && normalizeInstanceURL(stored.InstanceURL) != normalizedExpected {
+		return nil, &APIErrorResponse{
+			ID:         APIErrorIDNotConnected,
+			Message:    "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
+			StatusCode: http.StatusBadRequest,
 		}
 	}
 
+	return &stored, nil
+}
+
+func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token, *APIErrorResponse) {
+	stored, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, p.currentEffectiveInstanceURL(p.getConfiguration()))
+	if apiErr != nil {
+		return nil, apiErr
+	}
 	return stored.Token, nil
 }
 
@@ -816,8 +952,8 @@ func (p *Plugin) GetToDo(ctx context.Context, user *gitlab.UserInfo) (bool, stri
 	hasTodo := false
 
 	var notificationText, reviewText, assignmentText, mergeRequestText string
-	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetLHSData(ctx, info, token)
+	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetLHSData(ctx, info, token)
 		if err != nil {
 			return err
 		}
@@ -1071,8 +1207,8 @@ func (p *Plugin) sendChannelSubscriptionsUpdated(subs *Subscriptions, channelID 
 // with a URL that matches the Mattermost Site URL.
 func (p *Plugin) HasProjectHook(ctx context.Context, user *gitlab.UserInfo, namespace string, project string) (bool, error) {
 	var hooks []*gitlab.WebhookInfo
-	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetProjectHooks(ctx, info, token, namespace, project)
+	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetProjectHooks(ctx, info, token, namespace, project)
 		if err != nil {
 			return err
 		}
@@ -1104,8 +1240,8 @@ func (p *Plugin) HasProjectHook(ctx context.Context, user *gitlab.UserInfo, name
 // with a URL that matches the Mattermost Site URL.
 func (p *Plugin) HasGroupHook(ctx context.Context, user *gitlab.UserInfo, namespace string) (bool, error) {
 	var hooks []*gitlab.WebhookInfo
-	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetGroupHooks(ctx, info, token, namespace)
+	err := p.useGitlabClient(user, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetGroupHooks(ctx, info, token, namespace)
 		if err != nil {
 			return err
 		}
@@ -1150,11 +1286,13 @@ func (p *Plugin) getUsername(userID string) (string, *APIErrorResponse) {
 	return info.GitlabUsername, nil
 }
 
-func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, token *oauth2.Token, notifyOnRevoke bool) (*oauth2.Token, error) {
-	conf, err := p.getOAuthConfig()
+func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, stored *storedUserToken, snapshot *effectiveSnapshot, notifyOnRevoke bool) (*oauth2.Token, error) {
+	conf, err := p.oauthConfigForSnapshot(snapshot)
 	if err != nil {
 		return nil, errors.Wrap(err, "unable to get OAuth config for token refresh")
 	}
+
+	token := stored.Token
 
 	// Use ReuseTokenSourceWithExpiry to ensure the oauth2 library uses the same expiry buffer
 	// as our plugin's check. This prevents a race condition where our check decides to refresh
@@ -1173,7 +1311,7 @@ func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, token *oauth2.Token, no
 	if newToken.AccessToken != token.AccessToken {
 		p.client.Log.Debug("Gitlab token refreshed.", "UserID", userInfo.UserID)
 
-		if err := p.storeGitlabUserToken(userInfo.UserID, newToken); err != nil {
+		if err := p.storeGitlabUserToken(userInfo.UserID, newToken, stored.InstanceURL); err != nil {
 			return nil, errors.Wrap(err, "unable to store user info with refreshed token")
 		}
 
@@ -1381,22 +1519,24 @@ func (p *Plugin) forceDisconnectUser(userID string) {
 	}
 }
 
-// getOrRefreshToken returns a valid token for the user, refreshing it when it
-// is close to expiry. notifyOnRevoke controls whether the user is DM'd if the
-// token turns out to be revoked; pass false on automated paths (e.g. MCP) that
-// may retry and would otherwise notify repeatedly.
-func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (*oauth2.Token, error) {
-	token, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
-
+// getOrRefreshTokenForSnapshot validates the stored token against snapshot.instanceURL,
+// refreshes it against the same snapshot if near expiry, and returns it.
+func (p *Plugin) getOrRefreshTokenForSnapshot(info *gitlab.UserInfo, snapshot *effectiveSnapshot, notifyOnRevoke bool) (*oauth2.Token, error) {
+	stored, apiErr := p.getStoredGitlabUserTokenByMattermostID(info.UserID, snapshot.instanceURL)
 	if apiErr != nil {
-		token, apiErr = p.migrateGitlabToken(info.UserID)
+		if _, migErr := p.migrateGitlabToken(info.UserID); migErr != nil {
+			return nil, migErr
+		}
+		// Re-load through the host-binding check so an unbound migrated token is rejected
+		// whenever the current instance URL is known.
+		stored, apiErr = p.getStoredGitlabUserTokenByMattermostID(info.UserID, snapshot.instanceURL)
 		if apiErr != nil {
 			return nil, apiErr
 		}
 	}
 
-	if time.Until(token.Expiry) > tokenExpiryBuffer {
-		return token, nil
+	if time.Until(stored.Token.Expiry) > tokenExpiryBuffer {
+		return stored.Token, nil
 	}
 
 	mutex, err := cluster.NewMutex(p.API, info.UserID+TokenMutexKey)
@@ -1407,16 +1547,16 @@ func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (
 	mutex.Lock()
 	defer mutex.Unlock()
 
-	lockedToken, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
+	lockedStored, apiErr := p.getStoredGitlabUserTokenByMattermostID(info.UserID, snapshot.instanceURL)
 	if apiErr != nil {
 		return nil, apiErr
 	}
 
-	if time.Until(lockedToken.Expiry) > tokenExpiryBuffer {
-		return lockedToken, nil
+	if time.Until(lockedStored.Token.Expiry) > tokenExpiryBuffer {
+		return lockedStored.Token, nil
 	}
 
-	newToken, err := p.refreshToken(info, lockedToken, notifyOnRevoke)
+	newToken, err := p.refreshToken(info, lockedStored, snapshot, notifyOnRevoke)
 	if err != nil {
 		return nil, err
 	}
@@ -1424,13 +1564,29 @@ func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (
 	return newToken, nil
 }
 
-func (p *Plugin) useGitlabClient(info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, token *oauth2.Token) error) error {
-	token, err := p.getOrRefreshToken(info, true)
+// getOrRefreshToken returns a valid token for the user, refreshing it when it
+// is close to expiry. notifyOnRevoke controls whether the user is DM'd if the
+// token turns out to be revoked; pass false on automated paths (e.g. MCP) that
+// may retry and would otherwise notify repeatedly.
+func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (*oauth2.Token, error) {
+	snapshot, err := p.getEffectiveSnapshot(p.getConfiguration())
+	if err != nil {
+		return nil, err
+	}
+	return p.getOrRefreshTokenForSnapshot(info, snapshot, notifyOnRevoke)
+}
+
+func (p *Plugin) useGitlabClientSnapshot(snapshot *effectiveSnapshot, info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error {
+	if snapshot == nil || snapshot.client == nil {
+		return ErrNotConfigured
+	}
+
+	token, err := p.getOrRefreshTokenForSnapshot(info, snapshot, true)
 	if err != nil {
 		return err
 	}
 
-	err = toRun(info, token)
+	err = toRun(info, snapshot.client, token)
 
 	if err != nil && strings.Contains(err.Error(), invalidTokenError) {
 		p.client.Log.Warn("Revoking OAuth token while using Gitlab client as it is invalid", "userInfo", info, "error", err.Error())
@@ -1438,6 +1594,14 @@ func (p *Plugin) useGitlabClient(info *gitlab.UserInfo, toRun func(info *gitlab.
 	}
 
 	return err
+}
+
+func (p *Plugin) useGitlabClient(info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error {
+	snapshot, err := p.getEffectiveSnapshot(p.getConfiguration())
+	if err != nil {
+		return err
+	}
+	return p.useGitlabClientSnapshot(snapshot, info, toRun)
 }
 
 func (p *Plugin) logWarnings(warnings []string) {

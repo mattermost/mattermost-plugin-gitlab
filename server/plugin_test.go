@@ -580,7 +580,7 @@ func TestRefreshTokenReturnsErrorWhenOAuthConfigFails(t *testing.T) {
 		Expiry:       time.Now().Add(-1 * time.Hour),
 	}
 
-	newToken, err := p.refreshToken(userInfo, token, true)
+	newToken, err := p.refreshToken(userInfo, &storedUserToken{Token: token}, nil, true)
 	assert.Nil(t, newToken)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unable to get OAuth config for token refresh")
@@ -640,7 +640,7 @@ func TestUserTokenHostBinding(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.storeGitlabUserToken(userID, tok))
+		require.NoError(t, p.storeGitlabUserToken(userID, tok, "https://gitlab-old.example.com/"))
 
 		// Matching URL (ignoring trailing slash) succeeds.
 		p.configuration.GitlabURL = "https://gitlab-old.example.com"
@@ -657,7 +657,7 @@ func TestUserTokenHostBinding(t *testing.T) {
 		assert.Equal(t, APIErrorIDNotConnected, apiErr.ID)
 	})
 
-	t.Run("accepts legacy token without instance_url", func(t *testing.T) {
+	t.Run("rejects legacy token without instance_url when current URL is known", func(t *testing.T) {
 		p := &Plugin{
 			configuration: &configuration{
 				EncryptionKey:               testEncryptionKey,
@@ -672,6 +672,30 @@ func TestUserTokenHostBinding(t *testing.T) {
 
 		api := &plugintest.API{}
 		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		got, apiErr := p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, got)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, APIErrorIDNotConnected, apiErr.ID)
+	})
+
+	t.Run("allows unbound token when current URL is unknown", func(t *testing.T) {
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey: testEncryptionKey,
+			},
+		}
+		raw, err := json.Marshal(tok)
+		require.NoError(t, err)
+		encrypted, err := encrypt([]byte(testEncryptionKey), string(raw))
+		require.NoError(t, err)
+
+		api := &plugintest.API{}
+		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
+		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -717,6 +741,58 @@ func TestEffectiveConfigRecoveryAfterRefreshFailure(t *testing.T) {
 	eff, err := p.getEffectiveConfig(p.configuration)
 	require.NoError(t, err)
 	assert.Equal(t, "https://new.gitlab.example.com", eff.GitlabURL)
+	assert.False(t, p.effectiveDirty)
+}
+
+func TestEffectiveConfigStaleRetryDoesNotOverwriteNewerResolution(t *testing.T) {
+	oldListJSON, _ := json.Marshal([]string{"prod"})
+	oldMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"prod": {
+			GitlabURL:               "https://old.gitlab.example.com",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	})
+	newEffective := &effectiveConfig{
+		InstanceName: "prod",
+		GitlabURL:    "https://new.gitlab.example.com",
+		ClientID:     strings.Repeat("c", 64),
+		ClientSecret: strings.Repeat("d", 64),
+	}
+
+	p := &Plugin{
+		configuration: &configuration{DefaultInstanceName: "prod"},
+	}
+	p.setEffective(&effectiveConfig{GitlabURL: "https://old.gitlab.example.com"}, nil)
+	p.markEffectiveDirty()
+
+	enteredRead := make(chan struct{})
+	releaseRead := make(chan struct{})
+
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Run(func(mock.Arguments) {
+		close(enteredRead)
+		<-releaseRead
+	}).Return(oldListJSON, nil).Once()
+	api.On("KVGet", instanceConfigMapKey).Return(oldMapJSON, nil).Once()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	done := make(chan *effectiveConfig, 1)
+	go func() {
+		eff, err := p.getEffectiveConfig(p.configuration)
+		assert.NoError(t, err)
+		done <- eff
+	}()
+
+	<-enteredRead
+	// Simulate a newer edit finishing while the stale retry is paused mid-lookup.
+	p.setEffective(newEffective, nil)
+	close(releaseRead)
+
+	got := <-done
+	assert.Equal(t, "https://new.gitlab.example.com", got.GitlabURL)
+	assert.Equal(t, "https://new.gitlab.example.com", p.effective.GitlabURL)
 	assert.False(t, p.effectiveDirty)
 }
 

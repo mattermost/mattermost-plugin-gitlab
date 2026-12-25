@@ -352,7 +352,7 @@ func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, 
 
 	config := p.getConfiguration()
 
-	conf, err := p.getOAuthConfig()
+	conf, oauthSnapshot, err := p.getOAuthConfigWithSnapshot()
 	if err != nil {
 		c.Log.WithError(err).Warnf("Failed to get OAuth configuration")
 		rErr = errors.Wrap(err, "OAuth configuration not found")
@@ -423,7 +423,7 @@ func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, 
 		return
 	}
 
-	userInfo, err := p.getGitlabClient().GetCurrentUser(c.Ctx, userID, *tok)
+	userInfo, err := oauthSnapshot.client.GetCurrentUser(c.Ctx, userID, *tok)
 	if err != nil {
 		c.Log.WithError(err).Warnf("Can't retrieve user info from gitLab API")
 
@@ -440,7 +440,7 @@ func (p *Plugin) completeConnectUserToGitlab(c *Context, w http.ResponseWriter, 
 		return
 	}
 
-	if err = p.storeGitlabUserToken(userInfo.UserID, tok); err != nil {
+	if err = p.storeGitlabUserToken(userInfo.UserID, tok, oauthSnapshot.instanceURL); err != nil {
 		c.Log.WithError(err).Warnf("Can't store user token")
 
 		rErr = errors.Wrap(err, "Unable to connect user to GitLab")
@@ -637,8 +637,8 @@ func (p *Plugin) getPrDetails(c *UserContext, w http.ResponseWriter, r *http.Req
 		return
 	}
 	var result []*gitlab.PRDetails
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetYourPrDetails(c.Ctx, c.Log, info, token, prList)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetYourPrDetails(c.Ctx, c.Log, info, token, prList)
 		if err != nil {
 			return err
 		}
@@ -657,8 +657,8 @@ func (p *Plugin) getPrDetails(c *UserContext, w http.ResponseWriter, r *http.Req
 
 func (p *Plugin) getLHSData(c *UserContext, w http.ResponseWriter, r *http.Request) {
 	var result *gitlab.LHSContent
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetLHSData(c.Ctx, info, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetLHSData(c.Ctx, info, token)
 		if err != nil {
 			return err
 		}
@@ -715,8 +715,8 @@ func (p *Plugin) createIssue(c *UserContext, w http.ResponseWriter, r *http.Requ
 	auditRec.Actor.UserId = c.UserID
 
 	var result *internGitlab.Issue
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().CreateIssue(c.Ctx, c.GitlabInfo, issue, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.CreateIssue(c.Ctx, c.GitlabInfo, issue, token)
 		if err != nil {
 			return err
 		}
@@ -819,8 +819,8 @@ func (p *Plugin) attachCommentToIssue(c *UserContext, w http.ResponseWriter, r *
 	model.AddEventParameterAuditableToAuditRec(auditRec, "attach_comment_to_issue", auditParams)
 
 	var result *internGitlab.Note
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().AttachCommentToIssue(c.Ctx, c.GitlabInfo, issue, permalink, commentUsername, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.AttachCommentToIssue(c.Ctx, c.GitlabInfo, issue, permalink, commentUsername, token)
 		if err != nil {
 			return err
 		}
@@ -924,8 +924,8 @@ func (p *Plugin) searchIssues(c *UserContext, w http.ResponseWriter, r *http.Req
 	search := r.FormValue(queryParamSearch)
 
 	var result []*internGitlab.Issue
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().SearchIssues(c.Ctx, c.GitlabInfo, search, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.SearchIssues(c.Ctx, c.GitlabInfo, search, token)
 		if err != nil {
 			return err
 		}
@@ -943,8 +943,8 @@ func (p *Plugin) searchIssues(c *UserContext, w http.ResponseWriter, r *http.Req
 
 func (p *Plugin) getYourProjects(c *UserContext, w http.ResponseWriter, r *http.Request) {
 	var result []*internGitlab.Project
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetYourProjects(c.Ctx, c.GitlabInfo, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetYourProjects(c.Ctx, c.GitlabInfo, token)
 		if err != nil {
 			return err
 		}
@@ -963,8 +963,8 @@ func (p *Plugin) getYourProjects(c *UserContext, w http.ResponseWriter, r *http.
 func (p *Plugin) getLabels(c *UserContext, w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get(queryParamProjectID)
 	var result []*internGitlab.Label
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetLabels(c.Ctx, c.GitlabInfo, projectID, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetLabels(c.Ctx, c.GitlabInfo, projectID, token)
 		if err != nil {
 			return err
 		}
@@ -984,8 +984,8 @@ func (p *Plugin) getLabels(c *UserContext, w http.ResponseWriter, r *http.Reques
 func (p *Plugin) getMilestones(c *UserContext, w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get(queryParamProjectID)
 	var result []*internGitlab.Milestone
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetMilestones(c.Ctx, c.GitlabInfo, projectID, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetMilestones(c.Ctx, c.GitlabInfo, projectID, token)
 		if err != nil {
 			return err
 		}
@@ -1005,8 +1005,8 @@ func (p *Plugin) getMilestones(c *UserContext, w http.ResponseWriter, r *http.Re
 func (p *Plugin) getAssignees(c *UserContext, w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get(queryParamProjectID)
 	var result []*internGitlab.ProjectMember
-	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetProjectMembers(c.Ctx, c.GitlabInfo, projectID, token)
+	err := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetProjectMembers(c.Ctx, c.GitlabInfo, projectID, token)
 		if err != nil {
 			return err
 		}
@@ -1077,8 +1077,8 @@ func (p *Plugin) getIssueByNumber(c *UserContext, w http.ResponseWriter, r *http
 	}
 
 	var result *gitlab.Issue
-	if cErr := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		issue, err := p.getGitlabClient().GetIssueByID(c.Ctx, c.GitlabInfo, owner, repo, issueID, token)
+	if cErr := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		issue, err := client.GetIssueByID(c.Ctx, c.GitlabInfo, owner, repo, issueID, token)
 		if err != nil {
 			return err
 		}
@@ -1105,8 +1105,8 @@ func (p *Plugin) getMergeRequestByNumber(c *UserContext, w http.ResponseWriter, 
 	}
 
 	var result *gitlab.MergeRequest
-	if cErr := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		mergeRequest, err := p.getGitlabClient().GetMergeRequestByID(c.Ctx, c.GitlabInfo, owner, repo, mergeRequestID, token)
+	if cErr := p.useGitlabClient(c.GitlabInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		mergeRequest, err := client.GetMergeRequestByID(c.Ctx, c.GitlabInfo, owner, repo, mergeRequestID, token)
 		if err != nil {
 			return err
 		}

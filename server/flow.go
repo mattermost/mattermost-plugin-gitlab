@@ -27,8 +27,8 @@ type FlowManager struct {
 	getConfiguration                func() *configuration
 	getGitlabUserInfoByMattermostID func(userID string) (*gitlab.UserInfo, *APIErrorResponse)
 	getGitlabClient                 func() gitlab.Gitlab
-	useGitlabClient                 func(info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, token *oauth2.Token) error) error
-	createHook                      func(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error)
+	useGitlabClient                 func(info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error
+	createHook                      func(ctx context.Context, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error)
 	saveInstanceDetails             func(instanceName string, config *InstanceConfiguration) error
 	setDefaultInstance              func(instanceName string) error
 	isAuthorizedSysAdmin            func(userID string) (bool, error)
@@ -666,10 +666,8 @@ func (fm *FlowManager) submitWebhook(f *flow.Flow, submitted map[string]any) (fl
 	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second) // HTTP request times out after 30 seconds
 	defer cancel()
 
-	gitlabClient := fm.getGitlabClient()
-
 	var group, project string
-	err := fm.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err := fm.useGitlabClient(info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		respGroup, respProject, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, config.EnablePrivateRepo)
 		if err != nil {
 			return err
@@ -715,7 +713,7 @@ func (fm *FlowManager) submitWebhook(f *flow.Flow, submitted map[string]any) (fl
 		repoOrGroup = "repository"
 	}
 
-	_, err = fm.createHook(ctx, gitlabClient, info, group, project, hookOptions)
+	_, err = fm.createHook(ctx, info, group, project, hookOptions)
 	if err != nil {
 		if errors.Is(err, gitlab.ErrNotFound) {
 			return "", nil, nil, errors.New("project or group was not found")

@@ -121,23 +121,31 @@ func (p *Plugin) serveMCPHTTP(w http.ResponseWriter, r *http.Request) {
 // then retrieves the user's GitLab UserInfo and a valid (possibly refreshed)
 // OAuth token.  It returns an error if the user has not connected their GitLab
 // account.
-func (p *Plugin) resolveCaller(ctx context.Context) (*gitlab.UserInfo, *oauth2.Token, error) {
+func (p *Plugin) resolveCaller(ctx context.Context) (*gitlab.UserInfo, gitlab.Gitlab, *oauth2.Token, error) {
 	userID := pluginmcp.GetUserID(ctx)
 	if userID == "" {
-		return nil, nil, fmt.Errorf("no Mattermost user ID in context (request did not arrive through the Agents plugin)")
+		return nil, nil, nil, fmt.Errorf("no Mattermost user ID in context (request did not arrive through the Agents plugin)")
 	}
 
 	info, apiErr := p.getGitlabUserInfoByMattermostID(userID)
 	if apiErr != nil {
-		return nil, nil, fmt.Errorf("GitLab account not connected: %s", apiErr.Message)
+		return nil, nil, nil, fmt.Errorf("GitLab account not connected: %s", apiErr.Message)
+	}
+
+	snapshot, err := p.getEffectiveSnapshot(p.getConfiguration())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to resolve GitLab instance: %w", err)
+	}
+	if snapshot == nil || snapshot.client == nil {
+		return nil, nil, nil, ErrNotConfigured
 	}
 
 	// Don't DM the user on a revoked token here: an LLM may retry a failed tool
 	// call several times, and we'd spam the same disconnect notice each time.
-	token, err := p.getOrRefreshToken(info, false)
+	token, err := p.getOrRefreshTokenForSnapshot(info, snapshot, false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get GitLab token: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to get GitLab token: %w", err)
 	}
 
-	return info, token, nil
+	return info, snapshot.client, token, nil
 }

@@ -26,7 +26,7 @@ func (p *Plugin) handleGetIssue(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, GetIssueOutput{}, fmt.Errorf("issue_iid must be a positive integer")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, GetIssueOutput{}, err
 	}
@@ -36,7 +36,7 @@ func (p *Plugin) handleGetIssue(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, GetIssueOutput{}, err
 	}
 
-	issue, err := p.getGitlabClient().GetIssueByID(ctx, info, owner, repo, in.IssueIID, token)
+	issue, err := gitlabClient.GetIssueByID(ctx, info, owner, repo, in.IssueIID, token)
 	if err != nil {
 		return nil, GetIssueOutput{}, fmt.Errorf("failed to get issue: %w", err)
 	}
@@ -48,16 +48,16 @@ func (p *Plugin) handleGetIssue(ctx context.Context, _ *mcp.CallToolRequest, in 
 // of a keyword search. assigned_to_me (or an empty search) selects the assigned
 // list; otherwise the search term is used.
 func (p *Plugin) handleListIssues(ctx context.Context, _ *mcp.CallToolRequest, in ListIssuesInput) (*mcp.CallToolResult, ListIssuesOutput, error) {
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, ListIssuesOutput{}, err
 	}
 
 	var issues []*internGitlab.Issue
 	if in.AssignedToMe || in.Search == "" {
-		issues, err = p.getGitlabClient().ListAssignedIssues(ctx, info, token)
+		issues, err = gitlabClient.ListAssignedIssues(ctx, info, token)
 	} else {
-		issues, err = p.getGitlabClient().SearchIssues(ctx, info, in.Search, token)
+		issues, err = gitlabClient.SearchIssues(ctx, info, in.Search, token)
 	}
 	if err != nil {
 		return nil, ListIssuesOutput{}, fmt.Errorf("failed to list issues: %w", err)
@@ -74,7 +74,7 @@ func (p *Plugin) handleCreateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 		return nil, CreateIssueOutput{}, fmt.Errorf("title is required")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, CreateIssueOutput{}, err
 	}
@@ -91,10 +91,6 @@ func (p *Plugin) handleCreateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 		Milestone:   in.MilestoneID,
 		Labels:      internGitlab.LabelOptions(in.Labels),
 	}
-
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// project against one GitLab host and create the issue on another.
-	gitlabClient := p.getGitlabClient()
 
 	project, err := gitlabClient.GetProject(ctx, info, token, owner, repo)
 	if err != nil {
@@ -118,7 +114,7 @@ func (p *Plugin) handleUpdateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 		return nil, UpdateIssueOutput{}, fmt.Errorf("issue_iid must be a positive integer")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, UpdateIssueOutput{}, err
 	}
@@ -137,7 +133,7 @@ func (p *Plugin) handleUpdateIssue(ctx context.Context, _ *mcp.CallToolRequest, 
 		opts.AssigneeIDs = &in.AssigneeIDs
 	}
 
-	issue, err := p.getGitlabClient().UpdateIssue(ctx, info, token, in.ProjectPath, in.IssueIID, opts)
+	issue, err := gitlabClient.UpdateIssue(ctx, info, token, in.ProjectPath, in.IssueIID, opts)
 	if err != nil {
 		return nil, UpdateIssueOutput{}, fmt.Errorf("failed to update issue: %w", err)
 	}
@@ -172,12 +168,10 @@ func (p *Plugin) handleAddComment(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, AddCommentOutput{}, fmt.Errorf("target_type must be 'issue' or 'merge_request'")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, AddCommentOutput{}, err
 	}
-
-	gitlabClient := p.getGitlabClient()
 
 	var note *internGitlab.Note
 	if in.TargetType == "issue" {
@@ -208,7 +202,7 @@ func (p *Plugin) handleGetMergeRequest(ctx context.Context, _ *mcp.CallToolReque
 		return nil, GetMergeRequestOutput{}, fmt.Errorf("merge_request_iid must be a positive integer")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, GetMergeRequestOutput{}, err
 	}
@@ -218,7 +212,7 @@ func (p *Plugin) handleGetMergeRequest(ctx context.Context, _ *mcp.CallToolReque
 		return nil, GetMergeRequestOutput{}, err
 	}
 
-	mr, err := p.getGitlabClient().GetMergeRequestByID(ctx, info, owner, repo, in.MergeRequestID, token)
+	mr, err := gitlabClient.GetMergeRequestByID(ctx, info, owner, repo, in.MergeRequestID, token)
 	if err != nil {
 		return nil, GetMergeRequestOutput{}, fmt.Errorf("failed to get merge request: %w", err)
 	}
@@ -229,7 +223,7 @@ func (p *Plugin) handleGetMergeRequest(ctx context.Context, _ *mcp.CallToolReque
 // handleListMergeRequests returns the caller's assigned MRs (default), the MRs
 // awaiting their review, or keyword search results.
 func (p *Plugin) handleListMergeRequests(ctx context.Context, _ *mcp.CallToolRequest, in ListMergeRequestsInput) (*mcp.CallToolResult, ListMergeRequestsOutput, error) {
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, ListMergeRequestsOutput{}, err
 	}
@@ -251,11 +245,11 @@ func (p *Plugin) handleListMergeRequests(ctx context.Context, _ *mcp.CallToolReq
 	var mrs []*internGitlab.MergeRequest
 	switch {
 	case in.ReviewRequested:
-		mrs, err = p.getGitlabClient().ListReviewRequests(ctx, info, token)
+		mrs, err = gitlabClient.ListReviewRequests(ctx, info, token)
 	case in.Search != "":
-		mrs, err = p.getGitlabClient().SearchMergeRequests(ctx, info, token, in.Search)
+		mrs, err = gitlabClient.SearchMergeRequests(ctx, info, token, in.Search)
 	default:
-		mrs, err = p.getGitlabClient().ListAssignedMergeRequests(ctx, info, token)
+		mrs, err = gitlabClient.ListAssignedMergeRequests(ctx, info, token)
 	}
 	if err != nil {
 		return nil, ListMergeRequestsOutput{}, fmt.Errorf("failed to list merge requests: %w", err)
@@ -271,7 +265,7 @@ func (p *Plugin) handleListMergeRequests(ctx context.Context, _ *mcp.CallToolReq
 // handleGetProjects lists the caller's accessible projects, or returns a single
 // project when project_path is supplied.
 func (p *Plugin) handleGetProjects(ctx context.Context, _ *mcp.CallToolRequest, in GetProjectsInput) (*mcp.CallToolResult, GetProjectsOutput, error) {
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, GetProjectsOutput{}, err
 	}
@@ -281,14 +275,14 @@ func (p *Plugin) handleGetProjects(ctx context.Context, _ *mcp.CallToolRequest, 
 		if splitErr != nil {
 			return nil, GetProjectsOutput{}, splitErr
 		}
-		project, projErr := p.getGitlabClient().GetProject(ctx, info, token, owner, repo)
+		project, projErr := gitlabClient.GetProject(ctx, info, token, owner, repo)
 		if projErr != nil {
 			return nil, GetProjectsOutput{}, fmt.Errorf("failed to get project: %w", projErr)
 		}
 		return nil, GetProjectsOutput{Projects: []ProjectSummary{projectToSummary(project)}}, nil
 	}
 
-	projects, err := p.getGitlabClient().GetYourProjects(ctx, info, token)
+	projects, err := gitlabClient.GetYourProjects(ctx, info, token)
 	if err != nil {
 		return nil, GetProjectsOutput{}, fmt.Errorf("failed to list projects: %w", err)
 	}
@@ -314,7 +308,7 @@ func (p *Plugin) handleGetProjectMetadata(ctx context.Context, _ *mcp.CallToolRe
 		return nil, GetProjectMetadataOutput{}, fmt.Errorf("kind must be 'labels', 'milestones', or 'members'")
 	}
 
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, GetProjectMetadataOutput{}, err
 	}
@@ -322,7 +316,7 @@ func (p *Plugin) handleGetProjectMetadata(ctx context.Context, _ *mcp.CallToolRe
 	var out GetProjectMetadataOutput
 	switch in.Kind {
 	case "labels":
-		labels, lErr := p.getGitlabClient().GetLabels(ctx, info, in.ProjectPath, token)
+		labels, lErr := gitlabClient.GetLabels(ctx, info, in.ProjectPath, token)
 		if lErr != nil {
 			return nil, GetProjectMetadataOutput{}, fmt.Errorf("failed to list labels: %w", lErr)
 		}
@@ -336,7 +330,7 @@ func (p *Plugin) handleGetProjectMetadata(ctx context.Context, _ *mcp.CallToolRe
 			})
 		}
 	case "milestones":
-		milestones, mErr := p.getGitlabClient().GetMilestones(ctx, info, in.ProjectPath, token)
+		milestones, mErr := gitlabClient.GetMilestones(ctx, info, in.ProjectPath, token)
 		if mErr != nil {
 			return nil, GetProjectMetadataOutput{}, fmt.Errorf("failed to list milestones: %w", mErr)
 		}
@@ -358,7 +352,7 @@ func (p *Plugin) handleGetProjectMetadata(ctx context.Context, _ *mcp.CallToolRe
 			out.Milestones = append(out.Milestones, ms)
 		}
 	case "members":
-		members, memErr := p.getGitlabClient().GetProjectMembers(ctx, info, in.ProjectPath, token)
+		members, memErr := gitlabClient.GetProjectMembers(ctx, info, in.ProjectPath, token)
 		if memErr != nil {
 			return nil, GetProjectMetadataOutput{}, fmt.Errorf("failed to list project members: %w", memErr)
 		}
@@ -381,12 +375,12 @@ func (p *Plugin) handleGetProjectMetadata(ctx context.Context, _ *mcp.CallToolRe
 // ============================================================================
 
 func (p *Plugin) handleGetMyGitLabUser(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, GetMyGitLabUserOutput, error) {
-	info, token, err := p.resolveCaller(ctx)
+	info, gitlabClient, token, err := p.resolveCaller(ctx)
 	if err != nil {
 		return nil, GetMyGitLabUserOutput{}, err
 	}
 
-	user, err := p.getGitlabClient().GetUserDetails(ctx, info, token)
+	user, err := gitlabClient.GetUserDetails(ctx, info, token)
 	if err != nil {
 		return nil, GetMyGitLabUserOutput{}, fmt.Errorf("failed to get GitLab user: %w", err)
 	}

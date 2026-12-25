@@ -270,7 +270,8 @@ func setupNamespaceTestPlugin(t *testing.T, gitlabURL, gitlabGroup string, extra
 	info := gitlab.UserInfo{UserID: "user_id", GitlabUsername: "gitlab_username", GitlabUserID: 0}
 	jsonInfo, err := json.Marshal(info)
 	require.NoError(t, err)
-	encryptedToken, err := encrypt([]byte(testEncryptionKeyForAPI), testGitlabTokenForAPI)
+	tokenJSON := strings.Replace(testGitlabTokenForAPI, "}", fmt.Sprintf(`,"instance_url":%q}`, gitlabURL), 1)
+	encryptedToken, err := encrypt([]byte(testEncryptionKeyForAPI), tokenJSON)
 	require.NoError(t, err)
 
 	siteURL := "https://example.com"
