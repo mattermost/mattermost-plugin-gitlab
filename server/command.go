@@ -198,6 +198,11 @@ func (p *Plugin) ExecuteCommand(c *plugin.Context, args *model.CommandArgs) (res
 		return p.handleConfigError(args, err)
 	}
 
+	// Cleanup must also work after a partial disconnect removed the identity.
+	if action == "disconnect" {
+		return p.handleDisconnect(ctx, args, parameters, nil)
+	}
+
 	info, apiErr := p.getGitlabUserInfoByMattermostID(args.UserId)
 	if apiErr != nil {
 		return p.handleUserNotConnected(args, apiErr)
@@ -208,7 +213,6 @@ func (p *Plugin) ExecuteCommand(c *plugin.Context, args *model.CommandArgs) (res
 		"subscription":  p.handleSubscribe,
 		"subscribe":     p.handleSubscribe,
 		"unsubscribe":   p.handleUnsubscribe,
-		"disconnect":    p.handleDisconnect,
 		"todo":          p.handleTodo,
 		"issue":         p.handleIssue,
 		"me":            p.handleMe,
@@ -453,7 +457,10 @@ func (p *Plugin) handleUnsubscribe(ctx context.Context, args *model.CommandArgs,
 }
 
 func (p *Plugin) handleDisconnect(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {
-	p.disconnectGitlabAccount(args.UserId)
+	if err := p.disconnectGitlabAccount(args.UserId); err != nil {
+		p.client.Log.Warn("Could not disconnect GitLab account", "user_id", args.UserId, "err", err.Error())
+		return p.getCommandResponse(args, "Could not finish disconnecting your GitLab account. Retry /gitlab disconnect.", true), nil
+	}
 	return p.getCommandResponse(args, "Disconnected your GitLab account.", true), nil
 }
 
@@ -485,6 +492,9 @@ func (p *Plugin) handleMe(ctx context.Context, args *model.CommandArgs, paramete
 		return nil
 	})
 	if err != nil {
+		if apiErr, ok := err.(*APIErrorResponse); ok && apiErr.ID == APIErrorIDNotConnected {
+			return p.getCommandResponse(args, apiErr.Message, true), nil
+		}
 		return p.getCommandResponse(args, "Encountered an error getting your GitLab profile.", true), nil
 	}
 
