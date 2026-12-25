@@ -84,6 +84,8 @@ type Plugin struct {
 	oauthBroker *OAuthBroker
 	cleanupCtx  context.Context
 	stopCleanup context.CancelFunc
+	cleanupMu   sync.Mutex
+	cleanupWG   sync.WaitGroup
 
 	WebhookHandler webhook.Webhook
 
@@ -157,16 +159,26 @@ func (p *Plugin) OnActivate() error {
 	}
 	p.flowManager = flowManager
 
+	p.cleanupMu.Lock()
 	p.cleanupCtx, p.stopCleanup = context.WithCancel(context.Background())
+	p.cleanupMu.Unlock()
 	p.startMCP()
 
 	return nil
 }
 
-func (p *Plugin) OnDeactivate() error {
+func (p *Plugin) shutdownCleanup() {
+	// Serialize cancellation with registration so no worker can start after Wait.
+	p.cleanupMu.Lock()
 	if p.stopCleanup != nil {
 		p.stopCleanup()
 	}
+	p.cleanupMu.Unlock()
+	p.cleanupWG.Wait()
+}
+
+func (p *Plugin) OnDeactivate() error {
+	p.shutdownCleanup()
 	p.stopMCP()
 	p.oauthBroker.Close()
 
@@ -194,9 +206,20 @@ func (p *Plugin) OnPluginClusterEvent(c *plugin.Context, ev model.PluginClusterE
 }
 
 func (p *Plugin) UserHasBeenDeactivated(c *plugin.Context, user *model.User) {
-	if err := p.disconnectDeactivatedUser(user.Id); err != nil {
+	p.cleanupMu.Lock()
+	ctx := p.cleanupCtx
+	if ctx == nil || ctx.Err() != nil {
+		p.cleanupMu.Unlock()
+		return
+	}
+	p.cleanupWG.Add(1)
+	p.cleanupMu.Unlock()
+	defer p.cleanupWG.Done()
+
+	userID := user.Id
+	if err := p.disconnectDeactivatedUser(ctx, userID); err != nil && ctx.Err() == nil {
 		p.client.Log.Warn("Could not disconnect deactivated user", "user_id", user.Id, "err", err.Error())
-		go p.retryDeactivation(p.cleanupCtx, user.Id)
+		p.cleanupWG.Go(func() { p.retryDeactivation(ctx, userID) })
 	}
 }
 
@@ -207,7 +230,7 @@ func (p *Plugin) retryDeactivation(ctx context.Context, userID string) {
 			return
 		case <-time.After(delay):
 		}
-		if err := p.disconnectDeactivatedUser(userID); err != nil {
+		if err := p.disconnectDeactivatedUser(ctx, userID); err != nil && ctx.Err() == nil {
 			p.client.Log.Warn("Deactivation cleanup retry failed", "user_id", userID, "err", err.Error())
 		} else {
 			return
@@ -215,12 +238,16 @@ func (p *Plugin) retryDeactivation(ctx context.Context, userID string) {
 	}
 }
 
-func (p *Plugin) disconnectDeactivatedUser(userID string) error {
-	unlock := p.lockConnect(userID)
+func (p *Plugin) disconnectDeactivatedUser(ctx context.Context, userID string) error {
+	unlock := p.lockConnect(ctx, userID)
 	if unlock == nil {
 		return errors.New("unable to lock GitLab connection for deactivation")
 	}
 	defer unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Recheck under the connect lock so a delayed retry cannot remove a new connection.
 	user, err := p.client.User.Get(userID)
@@ -738,14 +765,14 @@ func (p *Plugin) deleteGitlabToUserIDMappingIfOwned(gitlabUsername, userID strin
 
 // lockConnect acquires the per-user connect mutex and returns its unlock
 // function, or nil if the mutex could not be acquired in time.
-func (p *Plugin) lockConnect(userID string) func() {
+func (p *Plugin) lockConnect(ctx context.Context, userID string) func() {
 	mutex, err := cluster.NewMutex(p.API, userID+ConnectMutexKey)
 	if err != nil {
 		p.client.Log.Warn("Can't create connect mutex", "user_id", userID, "err", err.Error())
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), connectLockTimeout)
+	ctx, cancel := context.WithTimeout(ctx, connectLockTimeout)
 	defer cancel()
 	if err := mutex.LockWithContext(ctx); err != nil {
 		p.client.Log.Warn("Can't acquire connect mutex", "user_id", userID, "err", err.Error())
@@ -780,7 +807,7 @@ func (p *Plugin) getGitlabIDToUsernameMapping(gitlabUserID string) string {
 }
 
 func (p *Plugin) disconnectGitlabAccount(userID string) error {
-	unlock := p.lockConnect(userID)
+	unlock := p.lockConnect(context.Background(), userID)
 	if unlock == nil {
 		return errors.New("unable to lock GitLab connection for disconnect")
 	}
@@ -1260,7 +1287,7 @@ func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, token *oauth2.Token, no
 // connect mutex is unavailable nothing is removed; the next use of the revoked
 // token retries.
 func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, revokedToken *oauth2.Token, notify bool) {
-	unlock := p.lockConnect(info.UserID)
+	unlock := p.lockConnect(context.Background(), info.UserID)
 	if unlock == nil {
 		p.client.Log.Warn("Skipping disconnect for revoked token", "user_id", info.UserID)
 		return

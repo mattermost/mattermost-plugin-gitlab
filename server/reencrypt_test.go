@@ -838,3 +838,41 @@ func TestDeactivationRetryRemovesCredentials(t *testing.T) {
 		api.AssertExpectations(t)
 	})
 }
+
+func TestShutdownWaitsForDeactivationRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &plugintest.API{}
+		p := makeReencryptPlugin(t, api)
+		mockCommonLogCalls(api)
+		p.cleanupCtx, p.stopCleanup = context.WithCancel(context.Background())
+		key := "mutex_" + testUserID + ConnectMutexKey
+		locked := make(chan struct{})
+		release := make(chan struct{})
+		api.On("KVSetWithOptions", key, isNonNilBytes, mock.Anything).Return(true, nil).Once()
+		api.On("KVSetWithOptions", key, isNonNilBytes, mock.Anything).Run(func(mock.Arguments) {
+			close(locked)
+			<-release
+		}).Return(true, nil).Once()
+		api.On("KVSetWithOptions", key, isNilBytes, mock.Anything).Return(true, nil).Twice()
+		api.On("GetUser", testUserID).Return(nil, model.NewAppError("test", "test.kv_error", nil, "unavailable", 500)).Once()
+		user := &model.User{Id: testUserID, DeleteAt: 1}
+		p.UserHasBeenDeactivated(nil, user)
+		<-locked
+		done := make(chan struct{})
+		go func() {
+			p.shutdownCleanup()
+			close(done)
+		}()
+		<-p.cleanupCtx.Done()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("shutdown returned while the retry was acquiring the lock")
+		default:
+		}
+		close(release)
+		<-done
+		p.UserHasBeenDeactivated(nil, user)
+		api.AssertExpectations(t)
+	})
+}
