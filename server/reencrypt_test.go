@@ -479,6 +479,8 @@ func TestGetGitlabUserTokenByMattermostID_FallbackToPreviousKey(t *testing.T) {
 	kvKey := testUserID + GitlabUserTokenKey
 	tokenBytes := encryptedTokenWithKey(t, testOldEncryptionKey)
 	api.On("KVGet", kvKey).Return(tokenBytes, nil).Once()
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
 
 	tok, apiErr := p.getGitlabUserTokenByMattermostID(testUserID)
 	require.Nil(t, apiErr)
@@ -497,6 +499,8 @@ func TestGetGitlabUserTokenByMattermostID_BothKeysFail(t *testing.T) {
 	kvKey := testUserID + GitlabUserTokenKey
 	// Garbage that neither key can decrypt.
 	api.On("KVGet", kvKey).Return([]byte("bm90LXZhbGlkLWJhc2U2NA=="), nil).Once()
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
 
 	tok, apiErr := p.getGitlabUserTokenByMattermostID(testUserID)
 	require.NotNil(t, apiErr)

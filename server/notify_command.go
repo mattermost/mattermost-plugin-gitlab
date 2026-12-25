@@ -100,8 +100,8 @@ func (c *notifyCommand) add(ctx context.Context, args []string, info *gitlab.Use
 }
 
 func (c *notifyCommand) resolve(ctx context.Context, info *gitlab.UserInfo, namespace string, enablePrivateRepo bool) (group, project string, err error) {
-	err = c.plugin.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		respGroup, respProject, _, resolveErr := c.plugin.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
+	err = c.plugin.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		respGroup, respProject, _, resolveErr := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 		if resolveErr != nil {
 			return resolveErr
 		}

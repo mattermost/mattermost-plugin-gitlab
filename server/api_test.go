@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,8 @@ func TestCheckConfigured(t *testing.T) {
 		api := &plugintest.API{}
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -114,6 +117,8 @@ func TestGetConnectedIncludesLeftSidebarSetting(t *testing.T) {
 			mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			mockAPI.On("KVGet", "user_id"+GitlabUserInfoKey).Return(nil, nil)
 			mockAPI.On("KVGet", "user_id"+GitlabMigrationTokenKey).Return(nil, nil)
+			mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+			mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodGet, "/api/v1/connected?reminder=false", nil)
@@ -164,6 +169,8 @@ func TestGetChannelSubscriptions(t *testing.T) {
 		// KV-backed instance store before falling back to the legacy config set above.
 		mockAPI.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+		mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 		return &plugin, mockAPI
 	}
@@ -327,7 +334,8 @@ func setupNamespaceTestPlugin(t *testing.T, gitlabURL, gitlabGroup string, extra
 	info := gitlab.UserInfo{UserID: "user_id", GitlabUsername: "gitlab_username", GitlabUserID: 0}
 	jsonInfo, err := json.Marshal(info)
 	require.NoError(t, err)
-	encryptedToken, err := encrypt([]byte(testEncryptionKeyForAPI), testGitlabTokenForAPI)
+	tokenJSON := strings.Replace(testGitlabTokenForAPI, "}", fmt.Sprintf(`,"instance_url":%q}`, gitlabURL), 1)
+	encryptedToken, err := encrypt([]byte(testEncryptionKeyForAPI), tokenJSON)
 	require.NoError(t, err)
 
 	siteURL := "https://example.com"
@@ -343,6 +351,8 @@ func setupNamespaceTestPlugin(t *testing.T, gitlabURL, gitlabGroup string, extra
 	mockAPI.On("LogAuditRec", mock.Anything).Maybe()
 	mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 	mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+	mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 	if extraMocks != nil {
 		extraMocks(mockAPI)
 	}
@@ -470,6 +480,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -547,6 +559,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -599,6 +613,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -760,6 +776,7 @@ func TestCompleteConnectUserToGitlabUsernameMapping(t *testing.T) {
 			mockedClient := mocks.NewMockGitlab(gomock.NewController(t))
 			kvErr := model.NewAppError("KV", "kv.error", nil, "", http.StatusInternalServerError)
 
+			mockedClient.EXPECT().GitlabURL().Return(tokenServer.URL).AnyTimes()
 			mockedClient.EXPECT().GetCurrentUser(gomock.Any(), userID, gomock.Any()).Return(&gitlab.UserInfo{
 				UserID:         userID,
 				GitlabUsername: test.newUsername,
@@ -998,6 +1015,8 @@ func TestAttachCommentToIssueReturns400ForInvalidWebURL(t *testing.T) {
 		// KV-backed instance store before falling back to the legacy config set above.
 		mockAPI.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
+		mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+		mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 		p := &Plugin{configuration: &config}
 		p.initializeAPI()
@@ -1080,4 +1099,263 @@ func TestHasInvalidURLChars(t *testing.T) {
 			assert.Equal(t, tc.invalid, hasInvalidURLChars(tc.url))
 		})
 	}
+}
+
+func TestHandleEditInstanceDialog(t *testing.T) {
+	validID := strings.Repeat("a", 64)
+	validSecret := strings.Repeat("b", 64)
+	newID := strings.Repeat("c", 64)
+	newSecret := strings.Repeat("d", 64)
+
+	setupPlugin := func(t *testing.T, isAdmin bool) (*Plugin, *plugintest.API) {
+		t.Helper()
+		siteURL := "https://mattermost.example.com"
+		mmConfig := &model.Config{}
+		mmConfig.ServiceSettings.SiteURL = &siteURL
+
+		instanceListJSON, _ := json.Marshal([]string{"production"})
+		instanceConfigJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+			"production": {
+				GitlabURL:               "https://gitlab.example.com",
+				GitlabOAuthClientID:     validID,
+				GitlabOAuthClientSecret: validSecret,
+			},
+		})
+
+		p := &Plugin{configuration: &configuration{DefaultInstanceName: "production"}}
+		p.initializeAPI()
+
+		roles := "system_user"
+		if isAdmin {
+			roles = "system_admin system_user"
+		}
+
+		api := &plugintest.API{}
+		api.On("GetUser", "user_id").Return(&model.User{Id: "user_id", Roles: roles}, nil)
+		api.On("GetConfig").Return(mmConfig).Maybe()
+		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil).Maybe()
+		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.AnythingOfType("*model.Command")).Return(nil).Maybe()
+		api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+		return p, api
+	}
+
+	t.Run("rejects non-admin user", func(t *testing.T) {
+		p, _ := setupPlugin(t, false)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", strings.NewReader(`{}`))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		assert.Equal(t, http.StatusForbidden, w.Result().StatusCode)
+	})
+
+	t.Run("returns field errors on invalid submission", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State: "production",
+			Submission: map[string]any{
+				"gitlab_url":    "not-a-url",
+				"client_id":     "short",
+				"client_secret": "short",
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+		var resp model.SubmitDialogResponse
+		require.NoError(t, json.NewDecoder(w.Result().Body).Decode(&resp))
+		assert.Contains(t, resp.Errors, "gitlab_url")
+		assert.Contains(t, resp.Errors, "client_id")
+		assert.Contains(t, resp.Errors, "client_secret")
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("preserves existing secret when client_secret is blank and URL is unchanged", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		var savedMap map[string]InstanceConfiguration
+		api.On("KVSetWithOptions", instanceConfigMapKey, mock.MatchedBy(func(raw []byte) bool {
+			return json.Unmarshal(raw, &savedMap) == nil
+		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+		api.On("SendEphemeralPost", "user_id", mock.Anything).Return(&model.Post{}).Once()
+
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			ChannelId: "channel_id",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.example.com",
+				"client_id":     newID,
+				"client_secret": "",
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		assert.Equal(t, "https://gitlab.example.com", savedMap["production"].GitlabURL)
+		assert.Equal(t, newID, savedMap["production"].GitlabOAuthClientID)
+		assert.Equal(t, validSecret, savedMap["production"].GitlabOAuthClientSecret)
+	})
+
+	t.Run("requires client_secret when gitlab_url changes", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			ChannelId: "channel_id",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.new.example.com",
+				"client_id":     newID,
+				"client_secret": "",
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+		var resp model.SubmitDialogResponse
+		require.NoError(t, json.NewDecoder(w.Result().Body).Decode(&resp))
+		assert.Equal(t, ErrOAuthSecretRequiredForURLChange.Error(), resp.Errors["client_secret"])
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("updates secret when new client_secret is provided", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		var savedMap map[string]InstanceConfiguration
+		api.On("KVSetWithOptions", instanceConfigMapKey, mock.MatchedBy(func(raw []byte) bool {
+			return json.Unmarshal(raw, &savedMap) == nil
+		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+		api.On("SendEphemeralPost", "user_id", mock.Anything).Return(&model.Post{}).Once()
+
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			ChannelId: "channel_id",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.new.example.com",
+				"client_id":     newID,
+				"client_secret": newSecret,
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		assert.Equal(t, newSecret, savedMap["production"].GitlabOAuthClientSecret)
+	})
+
+	t.Run("cancels without modifying KV", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			Cancelled: true,
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		assert.Equal(t, http.StatusOK, w.Result().StatusCode)
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("returns dialog error when instance does not exist", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State: "nonexistent",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.new.example.com",
+				"client_id":     newID,
+				"client_secret": "",
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+		var resp model.SubmitDialogResponse
+		require.NoError(t, json.NewDecoder(w.Result().Body).Decode(&resp))
+		assert.Contains(t, resp.Error, "does not exist")
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("retries on CAS conflict and preserves concurrent edit to another instance", func(t *testing.T) {
+		p, api := setupPlugin(t, true)
+
+		initialMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+			"production": {
+				GitlabURL:               "https://gitlab.example.com",
+				GitlabOAuthClientID:     validID,
+				GitlabOAuthClientSecret: validSecret,
+			},
+			"staging": {
+				GitlabURL:               "https://staging-v1.gitlab.example.com",
+				GitlabOAuthClientID:     validID,
+				GitlabOAuthClientSecret: validSecret,
+			},
+		})
+		concurrentMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+			"production": {
+				GitlabURL:               "https://gitlab.example.com",
+				GitlabOAuthClientID:     validID,
+				GitlabOAuthClientSecret: validSecret,
+			},
+			"staging": {
+				GitlabURL:               "https://staging-v2.gitlab.example.com",
+				GitlabOAuthClientID:     validID,
+				GitlabOAuthClientSecret: validSecret,
+			},
+		})
+
+		api.ExpectedCalls = slices.DeleteFunc(api.ExpectedCalls, func(c *mock.Call) bool {
+			return c.Method == "KVGet" && len(c.Arguments) > 0 && c.Arguments[0] == instanceConfigMapKey
+		})
+		api.On("KVGet", instanceConfigMapKey).Return(initialMapJSON, nil).Once()
+		api.On("KVGet", instanceConfigMapKey).Return(concurrentMapJSON, nil).Once()
+		api.On("KVGet", instanceConfigMapKey).Return(concurrentMapJSON, nil).Maybe()
+
+		var savedMap map[string]InstanceConfiguration
+		api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(false, nil).Once()
+		api.On("KVSetWithOptions", instanceConfigMapKey, mock.MatchedBy(func(raw []byte) bool {
+			return json.Unmarshal(raw, &savedMap) == nil
+		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+		api.On("SendEphemeralPost", "user_id", mock.Anything).Return(&model.Post{}).Once()
+
+		body, _ := json.Marshal(model.SubmitDialogRequest{
+			State:     "production",
+			ChannelId: "channel_id",
+			Submission: map[string]any{
+				"gitlab_url":    "https://gitlab.new.example.com",
+				"client_id":     newID,
+				"client_secret": newSecret,
+			},
+		})
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/instance/edit", bytes.NewReader(body))
+		r.Header.Set("Mattermost-User-ID", "user_id")
+
+		p.ServeHTTP(nil, w, r)
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		assert.Equal(t, "https://gitlab.new.example.com", savedMap["production"].GitlabURL)
+		assert.Equal(t, newSecret, savedMap["production"].GitlabOAuthClientSecret)
+		assert.Equal(t, "https://staging-v2.gitlab.example.com", savedMap["staging"].GitlabURL)
+	})
 }

@@ -406,8 +406,8 @@ func (p *Plugin) permissionToProject(ctx context.Context, userID, namespace, pro
 // covers confidential content, mirroring the delivery-time check in
 // GetSubscribedChannelsForProject so a subscription cannot be rejected here and
 // then be considered deliverable later.
-func (p *Plugin) permissionToSubscribe(ctx context.Context, userID, namespace, project string, wantsConfidential bool) bool {
-	result := p.fetchProjectAsUser(ctx, userID, namespace, project)
+func (p *Plugin) permissionToSubscribe(ctx context.Context, snapshot *effectiveSnapshot, userID, namespace, project string, wantsConfidential bool) bool {
+	result := p.fetchProjectAsUserSnapshot(ctx, snapshot, userID, namespace, project)
 	if result == nil {
 		return false
 	}
@@ -457,8 +457,8 @@ func (p *Plugin) permissionToEditGroupTemplate(ctx context.Context, userID, grou
 		return false
 	}
 	var level gitlabLib.AccessLevelValue
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		got, accessErr := p.getGitlabClient().GroupAccessLevel(ctx, info, token, group)
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		got, accessErr := client.GroupAccessLevel(ctx, info, token, group)
 		if accessErr != nil {
 			return accessErr
 		}
@@ -523,8 +523,8 @@ func (p *Plugin) isExternalUser(ctx context.Context, userID string, externalByRe
 	external := true
 	info, apiErr := p.getGitlabUserInfoByMattermostID(userID)
 	if apiErr == nil {
-		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			user, err := p.getGitlabClient().GetUserDetails(ctx, info, token)
+		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			user, err := client.GetUserDetails(ctx, info, token)
 			if err != nil {
 				return err
 			}
@@ -559,6 +559,10 @@ func isFeatureOpenToAll(project *gitlabLib.Project, feature webhook.ContentFeatu
 // token. It returns nil when the namespace is blocked, the user is unknown, or
 // GitLab denies access.
 func (p *Plugin) fetchProjectAsUser(ctx context.Context, userID, namespace, project string) *gitlabLib.Project {
+	return p.fetchProjectAsUserSnapshot(ctx, nil, userID, namespace, project)
+}
+
+func (p *Plugin) fetchProjectAsUserSnapshot(ctx context.Context, snapshot *effectiveSnapshot, userID, namespace, project string) *gitlabLib.Project {
 	if userID == "" {
 		return nil
 	}
@@ -573,14 +577,20 @@ func (p *Plugin) fetchProjectAsUser(ctx context.Context, userID, namespace, proj
 	}
 
 	var result *gitlabLib.Project
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetProject(ctx, info, token, namespace, project)
+	run := func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetProject(ctx, info, token, namespace, project)
 		if err != nil {
 			return err
 		}
 		result = resp
 		return nil
-	})
+	}
+	var err error
+	if snapshot != nil {
+		err = p.useGitlabClientSnapshot(snapshot, info, run)
+	} else {
+		err = p.useGitlabClient(info, run)
+	}
 	if err != nil {
 		p.client.Log.Warn("Can't get project in webhook", "err", err.Error(), "project", namespace+"/"+project)
 		return nil
@@ -608,40 +618,32 @@ func effectiveAccess(perms *gitlabLib.Permissions) gitlabLib.AccessLevelValue {
 	return level
 }
 
-func (p *Plugin) createHook(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
+func (p *Plugin) createHook(ctx context.Context, snapshot *effectiveSnapshot, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
 	// If project scope
 	if project != "" {
-		var gitProject *gitlabLib.Project
-		getProjectErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			resp, err := gitlabClient.GetProject(ctx, info, token, group, project)
-			if err != nil {
-				return err
-			}
-			gitProject = resp
-			return nil
-		})
-		if getProjectErr != nil {
-			return nil, getProjectErr
-		}
 		var newWebhook *gitlab.WebhookInfo
-		getGroupErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			resp, err := gitlabClient.NewProjectHook(ctx, info, token, gitProject.ID, hookOptions)
-			if err != nil {
-				return err
+		err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			gitProject, projErr := client.GetProject(ctx, info, token, group, project)
+			if projErr != nil {
+				return projErr
+			}
+			resp, hookErr := client.NewProjectHook(ctx, info, token, gitProject.ID, hookOptions)
+			if hookErr != nil {
+				return hookErr
 			}
 			newWebhook = resp
 			return nil
 		})
-		if getGroupErr != nil {
-			return nil, getGroupErr
+		if err != nil {
+			return nil, err
 		}
 		return newWebhook, nil
 	}
 
 	// If webhook is group scoped
 	var newWebhook *gitlab.WebhookInfo
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := gitlabClient.NewGroupHook(ctx, info, token, group, hookOptions)
+	err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.NewGroupHook(ctx, info, token, group, hookOptions)
 		if err != nil {
 			return err
 		}

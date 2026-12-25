@@ -258,6 +258,8 @@ func (p *Plugin) handleInstance(args *model.CommandArgs, parameters []string) (*
 	switch parameters[0] {
 	case "install":
 		return p.handleInstallInstance(args, parameters[1:])
+	case "edit":
+		return p.handleEditInstance(args, parameters[1:])
 	case "uninstall":
 		return p.handleUnInstallInstance(args, parameters[1:])
 	case "set-default":
@@ -265,7 +267,7 @@ func (p *Plugin) handleInstance(args *model.CommandArgs, parameters []string) (*
 	case "list":
 		return p.handleListInstance(args, parameters[1:])
 	default:
-		return p.getCommandResponse(args, "Unknown instance command. Available commands: install, uninstall, set-default, list", true), nil
+		return p.getCommandResponse(args, "Unknown instance command. Available commands: install, edit, uninstall, set-default, list", true), nil
 	}
 }
 
@@ -278,18 +280,84 @@ func (p *Plugin) handleInstallInstance(args *model.CommandArgs, parameters []str
 	return &model.CommandResponse{}, nil
 }
 
+func (p *Plugin) handleEditInstance(args *model.CommandArgs, parameters []string) (*model.CommandResponse, *model.AppError) {
+	if len(parameters) < 1 {
+		return p.getCommandResponse(args, "Please specify the instance name.", true), nil
+	}
+	instanceName := strings.TrimSpace(strings.Join(parameters, " "))
+
+	existing, err := p.getInstance(instanceName)
+	if err != nil {
+		return p.getCommandResponse(args, err.Error(), true), nil
+	}
+
+	dialogReq := model.OpenDialogRequest{
+		TriggerId: args.TriggerId,
+		URL:       fmt.Sprintf("/plugins/%s/api/v1/instance/edit", manifest.Id),
+		Dialog: model.Dialog{
+			CallbackId:       "edit_instance",
+			Title:            "Edit GitLab Instance",
+			IntroductionText: fmt.Sprintf("Editing instance **%s**.\n\n*Note: If you change the GitLab URL, you must enter the OAuth secret for the new host. Connected users will need to run `/gitlab disconnect` and reconnect, as existing tokens are only valid for the previous host.*", instanceName),
+			State:            instanceName,
+			SubmitLabel:      "Save",
+			Elements: []model.DialogElement{
+				{
+					DisplayName: "GitLab URL",
+					Name:        "gitlab_url",
+					Type:        "text",
+					SubType:     "url",
+					Default:     existing.GitlabURL,
+					Placeholder: "https://gitlab.example.com",
+				},
+				{
+					DisplayName: "GitLab OAuth Application ID",
+					Name:        "client_id",
+					Type:        "text",
+					SubType:     "text",
+					Default:     existing.GitlabOAuthClientID,
+					Placeholder: "Enter GitLab OAuth Application ID",
+				},
+				{
+					DisplayName: "GitLab OAuth Secret",
+					Name:        "client_secret",
+					Type:        "text",
+					SubType:     "password",
+					Optional:    true,
+					Placeholder: "Leave blank to keep existing secret (URL unchanged)",
+				},
+			},
+		},
+	}
+
+	if err := p.client.Frontend.OpenInteractiveDialog(dialogReq); err != nil {
+		p.client.Log.Warn("Failed to open edit instance dialog", "instance", instanceName, "error", err.Error())
+		return p.getCommandResponse(args, "Failed to open edit instance dialog.", true), nil
+	}
+
+	return &model.CommandResponse{}, nil
+}
+
 func (p *Plugin) handleUnInstallInstance(args *model.CommandArgs, parameters []string) (*model.CommandResponse, *model.AppError) {
 	if len(parameters) < 1 {
 		return p.getCommandResponse(args, "Please specify the instance name.", true), nil
 	}
 	instanceName := strings.TrimSpace(strings.Join(parameters, " "))
 
-	err := p.uninstallInstance(instanceName)
+	defaultChanged, newDefault, err := p.uninstallInstance(instanceName)
 	if err != nil {
 		return p.getCommandResponse(args, err.Error(), true), nil
 	}
 
-	return p.getCommandResponse(args, fmt.Sprintf("Instance '%s' has been uninstalled.", instanceName), true), nil
+	msg := fmt.Sprintf("Instance '%s' has been uninstalled.", instanceName)
+	if defaultChanged {
+		if newDefault != "" {
+			msg = fmt.Sprintf("Instance '%s' has been uninstalled. '%s' is now the default instance.", instanceName, newDefault)
+		} else {
+			msg = fmt.Sprintf("Instance '%s' has been uninstalled. No instances remain.", instanceName)
+		}
+	}
+
+	return p.getCommandResponse(args, msg, true), nil
 }
 
 func (p *Plugin) handleSetDefaultInstance(args *model.CommandArgs, parameters []string) (*model.CommandResponse, *model.AppError) {
@@ -476,8 +544,8 @@ func (p *Plugin) handleIssue(ctx context.Context, args *model.CommandArgs, param
 
 func (p *Plugin) handleMe(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {
 	var gitUser *gitlabLib.User
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		resp, err := p.getGitlabClient().GetUserDetails(ctx, info, token)
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		resp, err := client.GetUserDetails(ctx, info, token)
 		if err != nil {
 			return err
 		}
@@ -591,8 +659,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 
 		namespace := parameters[1]
 		var group, project string
-		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			respGroup, respProject, _, err := p.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
+		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			respGroup, respProject, _, err := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 			if err != nil {
 				return err
 			}
@@ -610,8 +678,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 
 		var webhookInfo []*gitlab.WebhookInfo
 		if project != "" {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetProjectHooks(ctx, info, token, group, project)
+			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+				resp, err := client.GetProjectHooks(ctx, info, token, group, project)
 				if err != nil {
 					return err
 				}
@@ -628,8 +696,8 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 				return err.Error()
 			}
 		} else {
-			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-				resp, err := p.getGitlabClient().GetGroupHooks(ctx, info, token, group)
+			err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+				resp, err := client.GetGroupHooks(ctx, info, token, group)
 				if err != nil {
 					return err
 				}
@@ -709,10 +777,15 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			hookOptions.Token = p.getConfiguration().WebhookSecret
 		}
 
+		snapshot, snapErr := p.getEffectiveSnapshot(p.getConfiguration())
+		if snapErr != nil {
+			return snapErr.Error()
+		}
+
 		namespace := parameters[1]
 		var group, project string
-		namespaceErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-			respGroup, respProject, _, err := p.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
+		namespaceErr := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+			respGroup, respProject, _, err := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 			if err != nil {
 				return err
 			}
@@ -743,7 +816,7 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			return err.Error()
 		}
 
-		newWebhook, err := p.createHook(ctx, p.getGitlabClient(), info, group, project, hookOptions)
+		newWebhook, err := p.createHook(ctx, snapshot, info, group, project, hookOptions)
 		if err != nil {
 			auditRec.AddErrorDesc(err.Error())
 			if errors.Is(err, gitlab.ErrForbidden) {
@@ -863,9 +936,9 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 
 	var project *gitlabLib.Project
 	var getProjectError error
-	err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 		//nolint:govet // Ignore variable shadowing warning
-		resp, err := p.getGitlabClient().GetProject(ctx, info, token, owner, strings.Join(remainingPath, "/"))
+		resp, err := client.GetProject(ctx, info, token, owner, strings.Join(remainingPath, "/"))
 		if err != nil {
 			getProjectError = err
 		} else {
@@ -885,9 +958,9 @@ func (p *Plugin) subscriptionDelete(userInfo *gitlab.UserInfo, config *configura
 	} else {
 		var group *gitlabLib.Group
 		var getGroupError error
-		err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		err = p.useGitlabClient(userInfo, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 			//nolint:govet // Ignore variable shadowing warning
-			resp, err := p.getGitlabClient().GetGroup(ctx, info, token, owner, strings.Join(remainingPath, "/"))
+			resp, err := client.GetGroup(ctx, info, token, owner, strings.Join(remainingPath, "/"))
 			if err != nil {
 				getGroupError = err
 			} else {
@@ -1026,12 +1099,15 @@ func featuresNeedGitLabHook(features string) bool {
 
 // subscriptionsAddCommand subscripes to A GitLab Project
 func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserInfo, config *configuration, fullPath, channelID, features string) string {
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// target against one GitLab host and validate on another.
-	gitlabClient := p.getGitlabClient()
+	// Pin one snapshot for the whole operation so a concurrent instance change can't resolve the
+	// target against one GitLab host and validate or send tokens against another.
+	snapshot, snapErr := p.getEffectiveSnapshot(config)
+	if snapErr != nil {
+		return snapErr.Error()
+	}
 	var namespace, project string
 	var isUser bool
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		respGroup, respProject, respIsUser, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, fullPath, config.EnablePrivateRepo)
 		if err != nil {
 			return err
@@ -1058,7 +1134,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 
 	// Only check the permissions for a project if the project subscription is created (Not a group or a subgroup subscription)
 	if project != "" {
-		if hasPermission := p.permissionToSubscribe(ctx, info.UserID, namespace, project, wantsConfidential); !hasPermission {
+		if hasPermission := p.permissionToSubscribe(ctx, snapshot, info.UserID, namespace, project, wantsConfidential); !hasPermission {
 			msg := "You don't have the permissions to create subscriptions for this project."
 			if wantsConfidential {
 				msg = "You don't have the permissions to subscribe to confidential issues for this project."
@@ -1067,7 +1143,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 			return msg
 		}
 	} else if wantsConfidential {
-		groupAccessErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+		groupAccessErr := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 			_, groupErr := gitlabClient.GetGroup(ctx, info, token, namespace, "")
 			return groupErr
 		})
@@ -1078,7 +1154,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 		}
 	}
 
-	if labelErr := p.validateSubscriptionLabels(ctx, gitlabClient, info, project, namespaceFromGroupAndProject(namespace, project), features, isUser); labelErr != nil {
+	if labelErr := p.validateSubscriptionLabels(ctx, snapshot, info, project, namespaceFromGroupAndProject(namespace, project), features, isUser); labelErr != nil {
 		return labelErr.Error()
 	}
 
@@ -1086,7 +1162,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 		p.effectiveLock.RLock()
 		defer p.effectiveLock.RUnlock()
 
-		if p.gitlabClient != gitlabClient {
+		if (p.effectiveResolved && p.effective == nil) || p.gitlabClient != snapshot.client {
 			return nil, nil, true
 		}
 
@@ -1173,7 +1249,7 @@ func (p *Plugin) subscriptionsAddCommand(ctx context.Context, info *gitlab.UserI
 
 // validateSubscriptionLabels verifies that all labels specified in features exist in the target project or group.
 // For confirmed personal user namespaces (which have no group-level labels in GitLab), label validation is skipped.
-func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gitlab.Gitlab, info *gitlab.UserInfo, project, fullPath, features string, isUser bool) error {
+func (p *Plugin) validateSubscriptionLabels(ctx context.Context, snapshot *effectiveSnapshot, info *gitlab.UserInfo, project, fullPath, features string, isUser bool) error {
 	if isUser || !strings.Contains(features, "label:") {
 		return nil
 	}
@@ -1189,7 +1265,7 @@ func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gi
 	}
 
 	var existingLabels []string
-	if err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	if err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		if project != "" {
 			glLabels, fetchErr := gitlabClient.GetLabels(ctx, info, fullPath, token)
 			if fetchErr != nil {
@@ -1306,10 +1382,7 @@ func (p *Plugin) pipelinesCommand(ctx context.Context, parameters []string, chan
 // pipelineRunCommand run a pipeline in a project
 func (p *Plugin) pipelineRunCommand(ctx context.Context, namespace, ref, channelID string, info *gitlab.UserInfo) string {
 	var pipelineInfo *gitlab.PipelineInfo
-	// Pin one client for the whole operation so a concurrent instance change can't resolve the
-	// project against one GitLab host and trigger the pipeline on another.
-	gitlabClient := p.getGitlabClient()
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		groupName, projectName, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, true)
 		if err != nil {
 			return err
@@ -1395,11 +1468,15 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 	disconnect := model.NewAutocompleteData("disconnect", "", "disconnect your GitLab account")
 	gitlab.AddCommand(disconnect)
 
-	instance := model.NewAutocompleteData("instance", "[command]", "Install, Uninstall, List, Set-Default Instance")
+	instance := model.NewAutocompleteData("instance", "[command]", "Install, Edit, Uninstall, List, Set-Default Instance")
 	instance.RoleID = model.SystemAdminRoleId
 
 	install := model.NewAutocompleteData("install", "", "Install GitLab Instance")
 	instance.AddCommand(install)
+
+	edit := model.NewAutocompleteData("edit", "", "Edit GitLab Instance")
+	edit.AddStaticListArgument("Instance Name", true, p.getEditInstanceAutoCompleteData())
+	instance.AddCommand(edit)
 
 	setDefault := model.NewAutocompleteData("set-default", "", "Set the default GitLab instance to use")
 	setDefault.AddStaticListArgument("Instance Name", true, p.getDefaultInstanceAutoCompleteData())
@@ -1546,6 +1623,10 @@ func (p *Plugin) getAutocompleteData(config *configuration) *model.AutocompleteD
 
 func (p *Plugin) getDefaultInstanceAutoCompleteData() []model.AutocompleteListItem {
 	return buildInstanceAutocompleteItems(p.getInstanceList(), "Set '%s' as the default instance")
+}
+
+func (p *Plugin) getEditInstanceAutoCompleteData() []model.AutocompleteListItem {
+	return buildInstanceAutocompleteItems(p.getInstanceList(), "Edit '%s' instance")
 }
 
 func (p *Plugin) getUninstallInstanceAutoCompleteData() []model.AutocompleteListItem {

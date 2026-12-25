@@ -93,8 +93,8 @@ func looksLikeCINotify(body []byte) bool {
 
 func (p *Plugin) resolveNotifyPath(ctx context.Context, info *gitlab.UserInfo, fullPath string, enablePrivateRepo bool) (string, string, error) {
 	var namespace, project string
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		group, proj, _, resolveErr := p.getGitlabClient().ResolveNamespaceAndProject(ctx, info, token, fullPath, enablePrivateRepo)
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		group, proj, _, resolveErr := client.ResolveNamespaceAndProject(ctx, info, token, fullPath, enablePrivateRepo)
 		if resolveErr != nil {
 			return resolveErr
 		}
@@ -427,8 +427,8 @@ func (p *Plugin) notifyGroupVisibility(ctx context.Context, userID, group string
 	var found *gitlabLib.Group
 	var level gitlabLib.AccessLevelValue
 	public := false
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, token *oauth2.Token) error {
-		got, getErr := p.getGitlabClient().GetGroup(ctx, info, token, group, "")
+	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		got, getErr := client.GetGroup(ctx, info, token, group, "")
 		if getErr != nil {
 			return getErr
 		}

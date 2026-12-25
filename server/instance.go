@@ -4,10 +4,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/pkg/errors"
@@ -48,6 +50,10 @@ const (
 // opposed to the store being unreadable. Callers use it to tell a missing instance apart from
 // a storage failure, which must not be treated as "nothing is configured".
 var ErrInstanceNotFound = errors.New("instance not found")
+
+// ErrOAuthSecretRequiredForURLChange reports that a blank OAuth secret was submitted while
+// changing an instance's GitLab URL.
+var ErrOAuthSecretRequiredForURLChange = errors.New("Enter the OAuth secret for the new GitLab URL")
 
 func (p *Plugin) installInstance(instanceName string, config *InstanceConfiguration) error {
 	if config == nil {
@@ -110,7 +116,9 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 
 	// installInstance only mutates the KV store; refresh here since OnConfigurationChange won't
 	// run unless saveDefaultInstanceName also changed plugin settings.
-	p.refreshEffectiveInstance()
+	if refreshErr := p.refreshEffectiveInstance(); refreshErr != nil {
+		p.client.Log.Warn("Installed instance, but refreshing effective instance failed; next request will retry", "error", refreshErr)
+	}
 
 	return nil
 }
@@ -157,47 +165,151 @@ func (p *Plugin) getInstance(instanceName string) (*InstanceConfiguration, error
 	return &config, nil
 }
 
-func (p *Plugin) uninstallInstance(instanceName string) error {
+func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, newDefault string, err error) {
 	var instanceNameList []string
 	if err := p.client.KV.Get(instanceConfigNameListKey, &instanceNameList); err != nil {
 		p.client.Log.Error("Failed to load instance name list while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to load instance name list")
+		return false, "", fmt.Errorf("failed to load instance name list")
 	}
 
 	if !slices.Contains(instanceNameList, instanceName) {
-		return fmt.Errorf("instance name '%s' not found in the list", instanceName)
+		return false, "", fmt.Errorf("instance name '%s' not found in the list", instanceName)
 	}
 
-	var instanceConfigMap map[string]InstanceConfiguration
-	if err := p.client.KV.Get(instanceConfigMapKey, &instanceConfigMap); err != nil {
-		p.client.Log.Error("Failed to load instance config map while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to load instance config map")
-	}
-	if instanceConfigMap == nil {
-		return fmt.Errorf("instance config map is empty")
+	remaining := slices.DeleteFunc(slices.Clone(instanceNameList), func(s string) bool { return s == instanceName })
+
+	// Update DefaultInstanceName before mutating KV so a SavePluginConfig failure leaves the
+	// instance intact and allows the admin to retry uninstall cleanly.
+	if p.getConfiguration().DefaultInstanceName == instanceName {
+		defaultChanged = true
+		if len(remaining) > 0 {
+			newDefault = remaining[0]
+		}
+		if err := p.saveDefaultInstanceName(newDefault); err != nil {
+			return false, "", fmt.Errorf("failed to update default instance: %w", err)
+		}
 	}
 
-	if _, ok := instanceConfigMap[instanceName]; !ok {
-		return fmt.Errorf("instance config for '%s' does not exist", instanceName)
-	}
-
-	delete(instanceConfigMap, instanceName)
-
-	if _, err := p.client.KV.Set(instanceConfigMapKey, instanceConfigMap); err != nil {
+	err = p.client.KV.SetAtomicWithRetries(instanceConfigMapKey, func(oldValue []byte) (any, error) {
+		var instanceConfigMap map[string]InstanceConfiguration
+		if len(oldValue) > 0 {
+			if unmarshalErr := json.Unmarshal(oldValue, &instanceConfigMap); unmarshalErr != nil {
+				return nil, fmt.Errorf("failed to unmarshal instance config map: %w", unmarshalErr)
+			}
+		}
+		if instanceConfigMap == nil {
+			return nil, fmt.Errorf("instance config map is empty")
+		}
+		// Delete if present; if already absent (e.g. retrying after a list-save failure),
+		// continue so instanceConfigNameListKey can still be cleaned up.
+		delete(instanceConfigMap, instanceName)
+		return instanceConfigMap, nil
+	})
+	if err != nil {
 		p.client.Log.Error("Failed to save updated instance config map while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to save updated config map")
+		return false, "", err
 	}
 
-	instanceNameList = slices.DeleteFunc(instanceNameList, func(s string) bool { return s == instanceName })
-
-	if _, err := p.client.KV.Set(instanceConfigNameListKey, instanceNameList); err != nil {
+	err = p.client.KV.SetAtomicWithRetries(instanceConfigNameListKey, func(oldValue []byte) (any, error) {
+		var currentList []string
+		if len(oldValue) > 0 {
+			if unmarshalErr := json.Unmarshal(oldValue, &currentList); unmarshalErr != nil {
+				return nil, fmt.Errorf("failed to unmarshal instance name list: %w", unmarshalErr)
+			}
+		}
+		return slices.DeleteFunc(currentList, func(s string) bool { return s == instanceName }), nil
+	})
+	if err != nil {
 		p.client.Log.Error("Failed to save updated instance name list while uninstalling instance", "error", err)
-		return fmt.Errorf("failed to save updated instance name list")
+		return false, "", fmt.Errorf("failed to save updated instance name list")
+	}
+
+	// Re-read the name list after both removals so a concurrent uninstall of the chosen
+	// replacement default does not leave DefaultInstanceName pointing at a deleted instance.
+	currentDefault := p.getConfiguration().DefaultInstanceName
+	if defaultChanged {
+		currentDefault = newDefault
+	}
+	if currentDefault != "" {
+		var latestList []string
+		if listErr := p.client.KV.Get(instanceConfigNameListKey, &latestList); listErr != nil {
+			p.client.Log.Warn("Failed to verify default instance after uninstall", "error", listErr)
+		} else if !slices.Contains(latestList, currentDefault) {
+			reconciled := ""
+			if len(latestList) > 0 {
+				reconciled = latestList[0]
+			}
+			if saveErr := p.saveDefaultInstanceName(reconciled); saveErr != nil {
+				p.client.Log.Warn("Failed to reconcile default instance after concurrent uninstall", "error", saveErr)
+			} else {
+				defaultChanged = true
+				newDefault = reconciled
+			}
+		}
 	}
 
 	// uninstallInstance only mutates the KV store; refresh in case the uninstalled instance was
 	// the default one.
-	p.refreshEffectiveInstance()
+	if refreshErr := p.refreshEffectiveInstance(); refreshErr != nil {
+		p.client.Log.Warn("Uninstalled instance, but refreshing effective instance failed; next request will retry", "error", refreshErr)
+	}
+
+	return defaultChanged, newDefault, nil
+}
+
+// updateInstance updates the URL and OAuth credentials of an existing named instance.
+// If config.GitlabOAuthClientSecret is empty, the existing secret is preserved atomically only
+// when GitlabURL is unchanged.
+func (p *Plugin) updateInstance(instanceName string, config *InstanceConfiguration) error {
+	if config == nil {
+		return errors.New("config is nil")
+	}
+
+	var instanceNameList []string
+	if err := p.client.KV.Get(instanceConfigNameListKey, &instanceNameList); err != nil {
+		p.client.Log.Error("Failed to load instance name list while updating instance", "error", err)
+		return fmt.Errorf("failed to load instance name list")
+	}
+
+	if !slices.Contains(instanceNameList, instanceName) {
+		return fmt.Errorf("instance name '%s' does not exist: %w", instanceName, ErrInstanceNotFound)
+	}
+
+	err := p.client.KV.SetAtomicWithRetries(instanceConfigMapKey, func(oldValue []byte) (any, error) {
+		var instanceConfigMap map[string]InstanceConfiguration
+		if len(oldValue) > 0 {
+			if unmarshalErr := json.Unmarshal(oldValue, &instanceConfigMap); unmarshalErr != nil {
+				return nil, fmt.Errorf("failed to unmarshal instance config map: %w", unmarshalErr)
+			}
+		}
+
+		existing, ok := instanceConfigMap[instanceName]
+		if !ok {
+			return nil, fmt.Errorf("instance config for '%s' not found: %w", instanceName, ErrInstanceNotFound)
+		}
+
+		updated := *config
+		if updated.GitlabOAuthClientSecret == "" {
+			if strings.TrimRight(updated.GitlabURL, "/") != strings.TrimRight(existing.GitlabURL, "/") {
+				return nil, ErrOAuthSecretRequiredForURLChange
+			}
+			updated.GitlabOAuthClientSecret = existing.GitlabOAuthClientSecret
+		}
+		if validateErr := updated.Validate(); validateErr != nil {
+			return nil, fmt.Errorf("invalid instance configuration: %w", validateErr)
+		}
+
+		instanceConfigMap[instanceName] = updated
+		return instanceConfigMap, nil
+	})
+	if err != nil {
+		p.client.Log.Error("Failed to save updated instance config map while updating instance", "error", err)
+		return err
+	}
+
+	if err := p.refreshEffectiveInstance(); err != nil {
+		return fmt.Errorf("instance updated, but failed to refresh active configuration (will retry automatically): %w", err)
+	}
 
 	return nil
 }
@@ -222,12 +334,11 @@ func (p *Plugin) saveDefaultInstanceName(instanceName string) error {
 
 	configMap, err := config.ToMap()
 	if err != nil {
-		p.client.Log.Error("Failed to convert config to map while setting default instance", "error", err)
+		p.client.Log.Error("Failed to convert config to map while updating default instance", "error", err)
 		return err
 	}
 
-	err = p.client.Configuration.SavePluginConfig(configMap)
-	if err != nil {
+	if err := p.client.Configuration.SavePluginConfig(configMap); err != nil {
 		p.client.Log.Error("Failed to save default instance in plugin config", "error", err)
 		return errors.Wrap(err, "failed to save default instance in plugin config")
 	}

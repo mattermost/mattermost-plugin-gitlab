@@ -362,8 +362,10 @@ func TestGetEffectiveConfigAdoptsLiveResolution(t *testing.T) {
 	require.NoError(t, err)
 
 	api := &plugintest.API{}
-	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil).Once()
+	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(instanceMapJSON, nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Once()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Once()
 
 	p := newEffectiveConfigTestPlugin(&configuration{
 		DefaultInstanceName: "production",
@@ -374,8 +376,16 @@ func TestGetEffectiveConfigAdoptsLiveResolution(t *testing.T) {
 	require.NoError(t, p.isConfigured())
 
 	assert.Contains(t, gitlabClientBaseURL(t, p.gitlabClient), "gitlab.instance.com")
+	api.AssertNumberOfCalls(t, "RegisterCommand", 1)
+	kvCallsAfterAdoption := 0
+	for _, call := range api.Calls {
+		if call.Method == "KVGet" {
+			kvCallsAfterAdoption++
+		}
+	}
 
-	// The adopted resolution is cached, so it does not re-read the instance store.
+	// The adopted resolution is cached, so it does not re-read the instance store or re-register.
 	require.NoError(t, p.isConfigured())
-	api.AssertNumberOfCalls(t, "KVGet", 2)
+	api.AssertNumberOfCalls(t, "KVGet", kvCallsAfterAdoption)
+	api.AssertNumberOfCalls(t, "RegisterCommand", 1)
 }
