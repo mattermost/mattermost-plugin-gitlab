@@ -37,12 +37,15 @@ const (
 	GitlabUserTokenKey            = "_usertoken"
 	GitlabMigrationTokenKey       = "_gitlabtoken"
 	TokenMutexKey                 = "-oauth-token" //#nosec G101 -- False positive
+	ConnectMutexKey               = "-gitlab-connect"
+	connectLockTimeout            = 30 * time.Second
 	GitlabUsernameKey             = "_gitlabusername"
 	GitlabIDUsernameKey           = "_gitlabidusername"
 	WsEventConnect                = "gitlab_connect"
 	WsEventDisconnect             = "gitlab_disconnect"
 	WsEventRefresh                = "gitlab_refresh"
 	wsEventCreateIssue            = "create_issue"
+	wsEventMessageTemplate        = "message_template"
 	SettingNotifications          = "notifications"
 	SettingReminders              = "reminders"
 	SettingOn                     = "on"
@@ -90,10 +93,12 @@ type Plugin struct {
 	// effective is the last definitively resolved instance configuration, and is nil once
 	// resolution definitively reports that nothing is configured. effectiveResolved
 	// distinguishes that from never having resolved successfully.
-	effective           *effectiveConfig
-	effectiveResolved   bool
-	effectiveDirty      bool
-	effectiveGeneration uint64
+	effective               *effectiveConfig
+	effectiveResolved       bool
+	effectiveDirty          bool
+	effectiveGeneration     uint64
+	pendingCommandRegister  bool
+	commandRegisterInFlight bool
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
@@ -275,12 +280,14 @@ type effectiveSnapshot struct {
 // it. A nil effective means resolution definitively reported that nothing is configured, in
 // which case the existing client is left alone rather than being rebuilt against a host the
 // stored user tokens were never issued for.
-func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab) {
+//
+// A resolution that is not definitive is re-resolved on the next lookup.
+func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab, definitive bool) {
 	p.effectiveLock.Lock()
 	defer p.effectiveLock.Unlock()
 
 	p.effective = effective
-	p.effectiveResolved = true
+	p.effectiveResolved = definitive
 	p.effectiveDirty = false
 	p.effectiveGeneration++
 	if client != nil {
@@ -296,13 +303,36 @@ func (p *Plugin) markEffectiveDirty() {
 	p.effectiveGeneration++
 }
 
+func (p *Plugin) maybeRegisterRecoveredCommand() {
+	p.effectiveLock.Lock()
+	if !p.pendingCommandRegister || p.commandRegisterInFlight {
+		p.effectiveLock.Unlock()
+		return
+	}
+	p.commandRegisterInFlight = true
+	p.effectiveLock.Unlock()
+
+	regErr := p.registerCommand()
+
+	p.effectiveLock.Lock()
+	p.commandRegisterInFlight = false
+	if regErr == nil {
+		p.pendingCommandRegister = false
+	}
+	p.effectiveLock.Unlock()
+
+	if regErr != nil {
+		p.client.Log.Warn("Failed to re-register slash command after recovering effective instance", "error", regErr.Error())
+	}
+}
+
 // getEffectiveConfig returns the effective instance configuration, preferring the value cached
 // by refreshGitlabClient so that hot paths such as the API middleware and every slash command
 // avoid a KV round trip. It falls back to a live lookup while no definitive resolution has been
 // cached yet, or after a transient refresh failure marked the cache dirty.
 func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, error) {
 	p.effectiveLock.RLock()
-	effective, resolved, dirty, gen := p.effective, p.effectiveResolved, p.effectiveDirty, p.effectiveGeneration
+	effective, resolved, dirty, gen, pending := p.effective, p.effectiveResolved, p.effectiveDirty, p.effectiveGeneration, p.pendingCommandRegister
 	p.effectiveLock.RUnlock()
 
 	if !resolved || dirty {
@@ -332,7 +362,7 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 		if err != nil {
 			if dirty && errors.Is(err, ErrNotConfigured) {
 				p.effective = nil
-				p.effectiveResolved = true
+				p.effectiveResolved = isDefinitive(config, nil)
 				p.effectiveDirty = false
 				p.effectiveGeneration++
 				p.effectiveLock.Unlock()
@@ -349,21 +379,24 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 		// Adopt the fresh resolution and clear the dirty flag so subsequent calls hit the cache.
 		wasUnconfigured := !resolved || effective == nil
 		p.effective = resolvedEffective
-		p.effectiveResolved = true
+		p.effectiveResolved = isDefinitive(config, resolvedEffective)
 		p.effectiveDirty = false
 		p.effectiveGeneration++
+		if wasUnconfigured {
+			p.pendingCommandRegister = true
+		}
 		if newClient != nil {
 			p.gitlabClient = newClient
 		}
 		p.effectiveLock.Unlock()
 
-		if wasUnconfigured {
-			if regErr := p.registerCommand(); regErr != nil {
-				p.client.Log.Warn("Failed to re-register slash command after recovering effective instance", "error", regErr.Error())
-			}
-		}
+		p.maybeRegisterRecoveredCommand()
 
 		return resolvedEffective, nil
+	}
+
+	if pending && effective != nil {
+		p.maybeRegisterRecoveredCommand()
 	}
 
 	if effective == nil {
@@ -371,6 +404,12 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 	}
 
 	return effective, nil
+}
+
+// isDefinitive reports whether a resolution can be cached. A named default instance that wasn't
+// found may simply not have reached the database replica yet, so that result must not stick.
+func isDefinitive(config *configuration, effective *effectiveConfig) bool {
+	return config.DefaultInstanceName == "" || (effective != nil && effective.InstanceName != "")
 }
 
 // getEffectiveSnapshot returns one consistent (client, effective, instanceURL) snapshot so
@@ -707,6 +746,28 @@ func (p *Plugin) getGitlabUserInfoByMattermostID(userID string) (*gitlab.UserInf
 	return &userInfo, nil
 }
 
+// loadGitlabUserInfo returns the stored user info, or nil when none is stored.
+// Unlike getGitlabUserInfoByMattermostID, read and decode failures are returned
+// as errors instead of being reported as not connected.
+func (p *Plugin) loadGitlabUserInfo(userID string) (*gitlab.UserInfo, error) {
+	for _, key := range []string{userID + GitlabUserInfoKey, userID + GitlabMigrationTokenKey} {
+		var infoBytes []byte
+		if err := p.client.KV.Get(key, &infoBytes); err != nil {
+			return nil, errors.Wrap(err, "unable to read user info")
+		}
+		if infoBytes == nil {
+			continue
+		}
+
+		var userInfo gitlab.UserInfo
+		if err := json.Unmarshal(infoBytes, &userInfo); err != nil {
+			return nil, errors.Wrap(err, "unable to parse user info")
+		}
+		return &userInfo, nil
+	}
+	return nil, nil
+}
+
 func (p *Plugin) migrateGitlabToken(userID string) (*oauth2.Token, *APIErrorResponse) {
 	config := p.getConfiguration()
 
@@ -828,11 +889,31 @@ func (p *Plugin) storeGitlabIDToUserIDMapping(gitlabUsername string, gitlabID in
 	return nil
 }
 
-func (p *Plugin) deleteGitlabToUserIDMapping(gitlabUsername string) error {
-	if err := p.client.KV.Delete(gitlabUsername + GitlabUsernameKey); err != nil {
-		return errors.Wrap(err, "encountered error deleting GitLab username mapping")
+// deleteGitlabToUserIDMappingIfOwned removes the username mapping only while it
+// still points at userID, so a username since claimed by another user survives.
+func (p *Plugin) deleteGitlabToUserIDMappingIfOwned(gitlabUsername, userID string) error {
+	if _, appErr := p.API.KVCompareAndDelete(gitlabUsername+GitlabUsernameKey, []byte(userID)); appErr != nil {
+		return errors.Wrap(appErr, "encountered error deleting GitLab username mapping")
 	}
 	return nil
+}
+
+// lockConnect acquires the per-user connect mutex and returns its unlock
+// function, or nil if the mutex could not be acquired in time.
+func (p *Plugin) lockConnect(userID string) func() {
+	mutex, err := cluster.NewMutex(p.API, userID+ConnectMutexKey)
+	if err != nil {
+		p.client.Log.Warn("Can't create connect mutex", "user_id", userID, "err", err.Error())
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectLockTimeout)
+	defer cancel()
+	if err := mutex.LockWithContext(ctx); err != nil {
+		p.client.Log.Warn("Can't acquire connect mutex", "user_id", userID, "err", err.Error())
+		return nil
+	}
+	return mutex.Unlock
 }
 
 func (p *Plugin) deleteGitlabIDToUserIDMapping(gitlabID int) error {
@@ -861,6 +942,16 @@ func (p *Plugin) getGitlabIDToUsernameMapping(gitlabUserID string) string {
 }
 
 func (p *Plugin) disconnectGitlabAccount(userID string) {
+	if unlock := p.lockConnect(userID); unlock != nil {
+		defer unlock()
+	}
+
+	p.disconnectGitlabAccountLocked(userID)
+}
+
+// disconnectGitlabAccountLocked must be called while holding the connect mutex
+// for userID, or after failing to acquire it.
+func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 	userInfo, apiErr := p.getGitlabUserInfoByMattermostID(userID)
 	if apiErr != nil {
 		p.client.Log.Warn("can't get GitLab user info from mattermost id, attempting best-effort cleanup",
@@ -880,7 +971,7 @@ func (p *Plugin) disconnectGitlabAccount(userID string) {
 	if err := p.deleteGitlabUserToken(userID); err != nil {
 		p.client.Log.Warn("can't delete token in store", "err", err.Error, "userId", userID)
 	}
-	if err := p.deleteGitlabToUserIDMapping(userInfo.GitlabUsername); err != nil {
+	if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
 		p.client.Log.Warn("can't delete username in store", "err", err.Error, "username", userInfo.GitlabUsername)
 	}
 	if err := p.deleteGitlabIDToUserIDMapping(userInfo.GitlabUserID); err != nil {
@@ -1310,7 +1401,7 @@ func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, stored *storedUserToken
 	if err != nil {
 		if strings.Contains(err.Error(), "\"error\":\"invalid_grant\"") {
 			p.client.Log.Warn("Failed to refresh OAuth token as the existing one has an invalid grant. Revoking the token.", "userInfo", userInfo, "error", err.Error())
-			p.handleRevokedToken(userInfo, notifyOnRevoke)
+			p.handleRevokedToken(userInfo, token, notifyOnRevoke)
 		}
 		return nil, errors.Wrap(err, "unable to get the new refreshed token")
 	}
@@ -1328,8 +1419,27 @@ func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, stored *storedUserToken
 	return token, nil
 }
 
-func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, notify bool) {
-	p.disconnectGitlabAccount(info.UserID)
+// handleRevokedToken disconnects the user only while revokedToken is still the
+// stored token, so a connection completed in the meantime is kept. If the
+// connect mutex is unavailable nothing is removed; the next use of the revoked
+// token retries.
+func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, revokedToken *oauth2.Token, notify bool) {
+	unlock := p.lockConnect(info.UserID)
+	if unlock == nil {
+		p.client.Log.Warn("Skipping disconnect for revoked token", "user_id", info.UserID)
+		return
+	}
+
+	storedToken, apiErr := p.getGitlabUserTokenByMattermostID(info.UserID)
+	if apiErr == nil && revokedToken != nil && storedToken.AccessToken != revokedToken.AccessToken {
+		unlock()
+		p.client.Log.Debug("Revoked token was already replaced, keeping the current connection", "user_id", info.UserID)
+		return
+	}
+
+	p.disconnectGitlabAccountLocked(info.UserID)
+	unlock()
+
 	if !notify {
 		return
 	}
@@ -1491,7 +1601,7 @@ func (p *Plugin) forceDisconnectUser(userID string) {
 
 	if userInfo != nil {
 		if userInfo.GitlabUsername != "" {
-			if err := p.deleteGitlabToUserIDMapping(userInfo.GitlabUsername); err != nil {
+			if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
 				p.client.Log.Warn("Failed to delete GitLab username mapping during force-disconnect",
 					"user_id", userID, "gitlab_username", userInfo.GitlabUsername, "error", err.Error())
 			}
@@ -1597,7 +1707,7 @@ func (p *Plugin) useGitlabClientSnapshot(snapshot *effectiveSnapshot, info *gitl
 
 	if err != nil && strings.Contains(err.Error(), invalidTokenError) {
 		p.client.Log.Warn("Revoking OAuth token while using Gitlab client as it is invalid", "userInfo", info, "error", err.Error())
-		p.handleRevokedToken(info, true)
+		p.handleRevokedToken(info, token, true)
 	}
 
 	return err

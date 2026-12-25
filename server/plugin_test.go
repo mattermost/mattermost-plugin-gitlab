@@ -600,7 +600,10 @@ func TestRefreshTokenReturnsErrorWhenOAuthConfigFails(t *testing.T) {
 	assert.Contains(t, err.Error(), "unable to get OAuth config for token refresh")
 }
 
-func TestHandleRevokedTokenWithoutNotifyDisconnectsSilently(t *testing.T) {
+// setupRevokedTokenTest stores user info and testGitlabToken as the user's
+// current token, and returns that token alongside the plugin.
+func setupRevokedTokenTest(t *testing.T) (*Plugin, *plugintest.API, *gitlab.UserInfo, *oauth2.Token) {
+	t.Helper()
 	const userID = "test-user"
 	info := &gitlab.UserInfo{
 		UserID:         userID,
@@ -610,22 +613,38 @@ func TestHandleRevokedTokenWithoutNotifyDisconnectsSilently(t *testing.T) {
 	infoJSON, err := json.Marshal(info)
 	require.NoError(t, err)
 
-	p := &Plugin{}
+	var storedToken oauth2.Token
+	require.NoError(t, json.Unmarshal([]byte(testGitlabToken), &storedToken))
+	encryptedToken, err := encrypt([]byte(testEncryptionKey), testGitlabToken)
+	require.NoError(t, err)
+
+	p := &Plugin{configuration: &configuration{EncryptionKey: testEncryptionKey}, BotUserID: "bot-id"}
 
 	api := &plugintest.API{}
-	api.On("KVGet", userID+GitlabUserInfoKey).Return(infoJSON, nil)
+	api.On("KVGet", userID+GitlabUserInfoKey).Return(infoJSON, nil).Maybe()
+	api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encryptedToken), nil).Maybe()
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Maybe()
 	// pluginapi KV.Delete is implemented via KVSetWithOptions with a nil value.
-	api.On("KVSetWithOptions", mock.AnythingOfType("string"), []byte(nil), mock.Anything).Return(true, nil)
-	api.On("GetUser", userID).Return(nil, &model.AppError{Message: "not found"})
-	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return()
+	api.On("KVSetWithOptions", mock.AnythingOfType("string"), []byte(nil), mock.Anything).Return(true, nil).Maybe()
+	api.On("KVSetWithOptions", "mutex_"+userID+ConnectMutexKey, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+	api.On("KVCompareAndDelete", "gitlab-user"+GitlabUsernameKey, []byte(userID)).Return(true, nil).Maybe()
+	api.On("GetUser", userID).Return(nil, &model.AppError{Message: "not found"}).Maybe()
+	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
-	p.handleRevokedToken(info, false)
+	return p, api, info, &storedToken
+}
+
+func TestHandleRevokedTokenWithoutNotifyDisconnectsSilently(t *testing.T) {
+	p, api, info, storedToken := setupRevokedTokenTest(t)
+
+	p.handleRevokedToken(info, storedToken, false)
 
 	// The revoke/disconnect still happens: stored user info and token are removed.
-	api.AssertCalled(t, "KVSetWithOptions", userID+GitlabUserInfoKey, []byte(nil), mock.Anything)
-	api.AssertCalled(t, "KVSetWithOptions", userID+GitlabUserTokenKey, []byte(nil), mock.Anything)
+	api.AssertCalled(t, "KVSetWithOptions", info.UserID+GitlabUserInfoKey, []byte(nil), mock.Anything)
+	api.AssertCalled(t, "KVSetWithOptions", info.UserID+GitlabUserTokenKey, []byte(nil), mock.Anything)
 
 	// No DM/notification is sent when notifyOnRevoke is false.
 	api.AssertNotCalled(t, "GetDirectChannel", mock.Anything, mock.Anything)
@@ -734,7 +753,7 @@ func TestEffectiveConfigRecoveryAfterRefreshFailure(t *testing.T) {
 	p := &Plugin{
 		configuration: &configuration{DefaultInstanceName: "prod"},
 	}
-	p.setEffective(oldEffective, nil)
+	p.setEffective(oldEffective, nil, true)
 
 	api := &plugintest.API{}
 	// First refresh fails transiently.
@@ -777,7 +796,7 @@ func TestEffectiveConfigStaleRetryDoesNotOverwriteNewerResolution(t *testing.T) 
 	p := &Plugin{
 		configuration: &configuration{DefaultInstanceName: "prod"},
 	}
-	p.setEffective(&effectiveConfig{GitlabURL: "https://old.gitlab.example.com"}, nil)
+	p.setEffective(&effectiveConfig{GitlabURL: "https://old.gitlab.example.com"}, nil, true)
 	p.markEffectiveDirty()
 
 	enteredRead := make(chan struct{})
@@ -801,7 +820,7 @@ func TestEffectiveConfigStaleRetryDoesNotOverwriteNewerResolution(t *testing.T) 
 
 	<-enteredRead
 	// Simulate a newer edit finishing while the stale retry is paused mid-lookup.
-	p.setEffective(newEffective, nil)
+	p.setEffective(newEffective, nil, true)
 	close(releaseRead)
 
 	got := <-done
@@ -868,7 +887,7 @@ func TestGetEffectiveConfigReregistersCommandWhenRecoveringFromNil(t *testing.T)
 		configuration: &configuration{DefaultInstanceName: "prod"},
 	}
 	// Cache previously resolved definitively as not configured, then marked dirty.
-	p.setEffective(nil, nil)
+	p.setEffective(nil, nil, true)
 	p.markEffectiveDirty()
 
 	api := &plugintest.API{}
@@ -894,7 +913,7 @@ func TestCreateHookUsesProvidedSnapshot(t *testing.T) {
 		configuration: &configuration{EncryptionKey: testEncryptionKey},
 	}
 	// Simulate the active plugin instance switching to B after namespace resolution happened on A.
-	p.setEffective(&effectiveConfig{GitlabURL: "https://gitlab-b.example.com"}, switchedClient)
+	p.setEffective(&effectiveConfig{GitlabURL: "https://gitlab-b.example.com"}, switchedClient, true)
 
 	rawToken := `{"access_token":"tok-a","token_type":"Bearer","expiry":"3022-10-23T15:14:43.623638795-05:00","instance_url":"https://gitlab-a.example.com"}`
 	encryptedToken, err := encrypt([]byte(testEncryptionKey), rawToken)
@@ -918,4 +937,16 @@ func TestCreateHookUsesProvidedSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, hook)
 	assert.Equal(t, 7, hook.ID)
+}
+
+func TestHandleRevokedTokenKeepsReplacedConnection(t *testing.T) {
+	p, api, info, _ := setupRevokedTokenTest(t)
+	revokedToken := &oauth2.Token{AccessToken: "token-replaced-by-a-reconnect"}
+
+	p.handleRevokedToken(info, revokedToken, true)
+
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserInfoKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "KVSetWithOptions", info.UserID+GitlabUserTokenKey, []byte(nil), mock.Anything)
+	api.AssertNotCalled(t, "KVCompareAndDelete", mock.Anything, mock.Anything)
+	api.AssertNotCalled(t, "GetDirectChannel", mock.Anything, mock.Anything)
 }

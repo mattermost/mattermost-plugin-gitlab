@@ -10,22 +10,56 @@ import (
 	"github.com/pkg/errors"
 )
 
-var allFeatures = map[string]bool{
-	"merges":                 true,
-	"jobs":                   true,
-	"issues":                 true,
-	"pushes":                 true,
-	"issue_comments":         true,
-	"merge_request_comments": true,
-	"pipeline":               true,
-	"tag":                    true,
-	"pull_reviews":           true,
-	"confidential_issues":    true,
-	"deployments":            true,
-	"releases":               true,
-	"merge_request_assigns":  true,
-	"issue_assigns":          true,
-	// "label:":                 true,//particular case for label:XXX
+// subscriptionFeatureOrder is the stable list behind `*` on subscriptions add.
+// Label filters stay out: a label name belongs to one project.
+var subscriptionFeatureOrder = []string{
+	"merges",
+	"issues",
+	"confidential_issues",
+	"jobs",
+	"pushes",
+	"issue_comments",
+	"merge_request_comments",
+	"merge_request_assigns",
+	"issue_assigns",
+	"pipeline",
+	"tag",
+	"pull_reviews",
+	"deployments",
+	"releases",
+	// notify marks a subscription that can receive CI posts. No GitLab hook handler reads it.
+	"notify",
+}
+
+var allFeatures = func() map[string]bool {
+	features := make(map[string]bool, len(subscriptionFeatureOrder))
+	for _, feature := range subscriptionFeatureOrder {
+		features[feature] = true
+	}
+	return features
+}()
+
+// AllFeaturesList is every subscription feature, comma-separated, in help order.
+func AllFeaturesList() string {
+	return strings.Join(subscriptionFeatureOrder, ",")
+}
+
+// NormalizeFeatures turns `*` into every feature and drops spaces around commas.
+// `*` has to expand before the subscription is stored, or HasFeature("notify") stays false and the popup never opens.
+func NormalizeFeatures(features string) string {
+	if strings.TrimSpace(features) == "*" {
+		return AllFeaturesList()
+	}
+	parts := strings.Split(features, ",")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, ",")
 }
 
 type Subscription struct {
@@ -33,6 +67,16 @@ type Subscription struct {
 	CreatorID  string
 	Features   string
 	Repository string
+	// FeatureTemplates holds one {{key}} template per feature. Empty means the hardcoded card.
+	FeatureTemplates map[string]string `json:"FeatureTemplates,omitempty"`
+	// NotifyMessages is the titled wording a CI job selects by name on the webhook.
+	NotifyMessages []JobMessage `json:"NotifyMessages,omitempty"`
+}
+
+// JobMessage is one titled notify template. The title is what the job sends in message.
+type JobMessage struct {
+	Title    string `json:"title"`
+	Template string `json:"template"`
 }
 
 // extractLabels scans a comma-separated feature string for any tokens
@@ -80,6 +124,10 @@ func New(channelID, creatorID, features, repository string) (*Subscription, erro
 
 	badFeatures := make([]string, 0)
 	for feature := range strings.SplitSeq(features, ",") {
+		feature = strings.TrimSpace(feature)
+		if feature == "" {
+			continue
+		}
 		if _, ok := allFeatures[feature]; !strings.HasPrefix(feature, "label:") && !ok {
 			badFeatures = append(badFeatures, feature)
 		}
@@ -155,4 +203,8 @@ func (s *Subscription) MergeRequestAssigns() bool {
 
 func (s *Subscription) IssueAssigns() bool {
 	return strings.Contains(s.Features, "issue_assigns")
+}
+
+func (s *Subscription) Notify() bool {
+	return strings.Contains(s.Features, "notify")
 }

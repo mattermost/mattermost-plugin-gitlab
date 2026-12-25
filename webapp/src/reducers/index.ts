@@ -31,6 +31,18 @@ const gitlabURL: Reducer<string, {type: string, data: ConnectedData}> = (state =
     }
 };
 
+const enableLeftSidebar: Reducer<boolean, {type: string, data: ConnectedData}> = (state = true, action) => {
+    switch (action.type) {
+    case ActionTypes.RECEIVED_CONNECTED:
+        if (typeof action.data.left_sidebar_enabled === 'boolean') {
+            return action.data.left_sidebar_enabled;
+        }
+        return state;
+    default:
+        return state;
+    }
+};
+
 const organization: Reducer<string, {type: string, data: ConnectedData}> = (state = '', action) => {
     switch (action.type) {
     case ActionTypes.RECEIVED_CONNECTED:
@@ -135,6 +147,37 @@ const gitlabUsers: Reducer<Record<string, GitlabUsersData>, {type: string, data:
     }
 };
 
+const emptyMessageTemplateModal = {
+    visible: false,
+    channelId: '',
+    path: '',
+    feature: '',
+    template: '',
+    help: '',
+    messages: '',
+    defaultTemplate: '',
+};
+
+const messageTemplateModal = (state = emptyMessageTemplateModal, action: {type: string, data?: typeof emptyMessageTemplateModal}) => {
+    switch (action.type) {
+    case ActionTypes.OPEN_MESSAGE_TEMPLATE_MODAL:
+        return {
+            visible: true,
+            channelId: action.data?.channelId ?? '',
+            path: action.data?.path ?? '',
+            feature: action.data?.feature ?? '',
+            template: action.data?.template ?? '',
+            help: action.data?.help ?? '',
+            messages: action.data?.messages ?? '',
+            defaultTemplate: action.data?.defaultTemplate ?? '',
+        };
+    case ActionTypes.CLOSE_MESSAGE_TEMPLATE_MODAL:
+        return emptyMessageTemplateModal;
+    default:
+        return state;
+    }
+};
+
 const isCreateIssueModalVisible = (state = false, action: {type: string}) => {
     switch (action.type) {
     case ActionTypes.OPEN_CREATE_ISSUE_MODAL:
@@ -231,6 +274,7 @@ const rhsViewType: Reducer<RHSViewTypeValue, {type: string, viewType: RHSViewTyp
 
 export default combineReducers({
     connected,
+    enableLeftSidebar,
     gitlabURL,
     organization,
     username,
@@ -238,6 +282,7 @@ export default combineReducers({
     clientId,
     gitlabUsers,
     isCreateIssueModalVisible,
+    messageTemplateModal,
     yourProjects,
     createIssueModal,
     postIdForAttachCommentToIssueModal,

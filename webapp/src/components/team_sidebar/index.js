@@ -3,12 +3,14 @@
 
 import {connect} from 'react-redux';
 
+import {getEnableLeftSidebar} from 'src/selectors';
+
 import TeamSidebar from './team_sidebar.jsx';
 
 function mapStateToProps(state) {
     const members = state.entities.teams.myMembers || {};
     return {
-        show: Object.keys(members).length > 1,
+        show: getEnableLeftSidebar(state) && Object.keys(members).length > 1,
     };
 }
 

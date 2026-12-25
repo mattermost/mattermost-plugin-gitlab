@@ -89,6 +89,11 @@ services:
         gitlab_kas['enable'] = false
         registry['enable'] = false
         gitlab_pages['enable'] = false
+        # Each GitLab process caches application settings, 60 seconds by default, and
+        # saving a setting only clears the cache of the process that saved it. Without
+        # this, Sidekiq can keep blocking webhooks to the Compose network for up to a
+        # minute after the bootstrap allows them, and the first delivery is dropped.
+        gitlab_rails['application_settings_cache_seconds'] = 1
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8929/-/readiness"]
       interval: 20s

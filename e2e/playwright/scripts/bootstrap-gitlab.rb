@@ -25,12 +25,23 @@ def organization
     end
 end
 
-def ensure_local_webhooks(settings)
+def ensure_local_webhooks
+    settings = ApplicationSetting.current
     settings.allow_local_requests_from_web_hooks_and_services = true
     if settings.respond_to?(:dns_rebinding_protection_enabled=)
         settings.dns_rebinding_protection_enabled = false
     end
     settings.save!
+    # This only clears the cache in this rails runner. Sidekiq keeps its own
+    # copy for about a minute. bootstrap-gitlab.sh waits that out. Restarting
+    # Sidekiq drops the job that grants access to a new private project, and
+    # the next subscribe then comes back "not found".
+    if settings.class.respond_to?(:expire)
+        settings.class.expire
+    end
+    if defined?(Gitlab::CurrentSettings) && Gitlab::CurrentSettings.respond_to?(:expire_current_application_settings)
+        Gitlab::CurrentSettings.expire_current_application_settings
+    end
 end
 
 def ensure_user(admin, org)
@@ -122,12 +133,13 @@ raise 'root user not found' if admin.nil?
 org = organization
 raise 'default organization not found' if org.nil?
 
-ensure_local_webhooks(ApplicationSetting.current)
+ensure_local_webhooks
 user = ensure_user(admin, org)
 admin_token = ensure_token(admin, admin, org)
 e2e_token = ensure_token(admin, user, org)
 runner_token = ensure_runner(admin)
 client_id, client_secret = ensure_oauth_application(org)
+ensure_local_webhooks
 
 payload = {
     gitlab_url: 'http://gitlab.test:8929',

@@ -43,6 +43,11 @@ type Gitlab interface {
 	GetUserDetails(ctx context.Context, user *UserInfo, token *oauth2.Token) (*internGitlab.User, error)
 	GetProject(ctx context.Context, user *UserInfo, token *oauth2.Token, owner, repo string) (*internGitlab.Project, error)
 	GetGroup(ctx context.Context, user *UserInfo, token *oauth2.Token, owner, repo string) (*internGitlab.Group, error)
+	// GroupAccessLevel returns the caller's access on the group, including access
+	// inherited from a parent group. ErrNotFound means the user is not a member.
+	// The group record itself has no access field in this client, so this reads
+	// the inherited member endpoint instead of treating a public group as enough.
+	GroupAccessLevel(ctx context.Context, user *UserInfo, token *oauth2.Token, group string) (internGitlab.AccessLevelValue, error)
 	GetYourPrDetails(ctx context.Context, log logger.Logger, user *UserInfo, token *oauth2.Token, prList []*PRDetails) ([]*PRDetails, error)
 	GetReviews(ctx context.Context, user *UserInfo, client *internGitlab.Client) ([]*internGitlab.MergeRequest, error)
 	GetYourAssignedPrs(ctx context.Context, user *UserInfo, client *internGitlab.Client) ([]*internGitlab.MergeRequest, error)
@@ -53,6 +58,10 @@ type Gitlab interface {
 	GetGroupHooks(ctx context.Context, user *UserInfo, token *oauth2.Token, owner string) ([]*WebhookInfo, error)
 	NewProjectHook(ctx context.Context, user *UserInfo, token *oauth2.Token, projectID any, projectHookOptions *AddWebhookOptions) (*WebhookInfo, error)
 	NewGroupHook(ctx context.Context, user *UserInfo, token *oauth2.Token, groupName string, groupHookOptions *AddWebhookOptions) (*WebhookInfo, error)
+	// UpsertGroupCIVariable creates or updates one group CI/CD variable. Child projects inherit it.
+	UpsertGroupCIVariable(ctx context.Context, user *UserInfo, token *oauth2.Token, group string, variable CIVariable) error
+	// UpsertProjectCIVariable creates or updates one project CI/CD variable.
+	UpsertProjectCIVariable(ctx context.Context, user *UserInfo, token *oauth2.Token, project string, variable CIVariable) error
 	TriggerProjectPipeline(userInfo *UserInfo, token *oauth2.Token, projectID string, ref string) (*PipelineInfo, error)
 	// ResolveNamespaceAndProject accepts full path to User, Group or namespaced Project and returns corresponding
 	// namespace, project name, and whether the resolved entity is a personal user namespace.

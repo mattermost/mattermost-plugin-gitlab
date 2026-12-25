@@ -6,6 +6,7 @@ import {Item} from './gitlab_items';
 export type ConnectedData = {
     gitlab_url: string;
     connected: boolean;
+    left_sidebar_enabled: boolean;
     organization: string;
     gitlab_username: string;
     settings: UserSettingsData;
@@ -60,6 +61,22 @@ export type SideBarData = {
     org: string;
     gitlabURL: string;
     rhsState: string;
+}
+
+export type JobMessageDraft = {
+    title: string;
+    template: string;
+}
+
+export type MessageTemplateModalData = {
+    visible: boolean;
+    channelId: string;
+    path: string;
+    feature: string;
+    template: string;
+    help: string;
+    messages: string;
+    defaultTemplate: string;
 }
 
 export type CreateIssueModalData = {
