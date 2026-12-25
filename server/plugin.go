@@ -189,7 +189,9 @@ func (p *Plugin) OnPluginClusterEvent(c *plugin.Context, ev model.PluginClusterE
 
 func (p *Plugin) UserHasBeenDeactivated(c *plugin.Context, user *model.User) {
 	if info, _ := p.getGitlabUserInfoByMattermostID(user.Id); info != nil {
-		p.disconnectGitlabAccount(user.Id)
+		if err := p.disconnectGitlabAccount(user.Id); err != nil {
+			p.client.Log.Warn("Could not disconnect deactivated user", "user_id", user.Id, "err", err.Error())
+		}
 	}
 }
 
@@ -547,6 +549,12 @@ func (p *Plugin) getGitlabUserInfoByMattermostID(userID string) (*gitlab.UserInf
 // Unlike getGitlabUserInfoByMattermostID, read and decode failures are returned
 // as errors instead of being reported as not connected.
 func (p *Plugin) loadGitlabUserInfo(userID string) (*gitlab.UserInfo, error) {
+	return p.readStoredIdentity(userID, false)
+}
+
+// Explicit disconnect can recover a legacy identity behind malformed current
+// data. A storage error must always leave both records available for retry.
+func (p *Plugin) readStoredIdentity(userID string, skipMalformed bool) (*gitlab.UserInfo, error) {
 	for _, key := range []string{userID + GitlabUserInfoKey, userID + GitlabMigrationTokenKey} {
 		var infoBytes []byte
 		if err := p.client.KV.Get(key, &infoBytes); err != nil {
@@ -558,6 +566,9 @@ func (p *Plugin) loadGitlabUserInfo(userID string) (*gitlab.UserInfo, error) {
 
 		var userInfo gitlab.UserInfo
 		if err := json.Unmarshal(infoBytes, &userInfo); err != nil {
+			if skipMalformed {
+				continue
+			}
 			return nil, errors.Wrap(err, "unable to parse user info")
 		}
 		return &userInfo, nil
@@ -730,44 +741,40 @@ func (p *Plugin) getGitlabIDToUsernameMapping(gitlabUserID string) string {
 	return string(gitlabUsername)
 }
 
-func (p *Plugin) disconnectGitlabAccount(userID string) {
-	if unlock := p.lockConnect(userID); unlock != nil {
-		defer unlock()
+func (p *Plugin) disconnectGitlabAccount(userID string) error {
+	unlock := p.lockConnect(userID)
+	if unlock == nil {
+		return errors.New("unable to lock GitLab connection for disconnect")
 	}
-
-	p.disconnectGitlabAccountLocked(userID)
+	defer unlock()
+	return p.disconnectGitlabAccountLocked(userID)
 }
 
 // disconnectGitlabAccountLocked must be called while holding the connect mutex
-// for userID, or after failing to acquire it.
-func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
-	userInfo, apiErr := p.getGitlabUserInfoByMattermostID(userID)
+// for userID.
+func (p *Plugin) disconnectGitlabAccountLocked(userID string) error {
+	userInfo, err := p.readStoredIdentity(userID, true)
+	if err != nil {
+		return err
+	}
+	// Keep the identity until both mappings have been cleaned up. Never report
+	// success while a legacy token can still restore the connection.
+	if userInfo != nil {
+		if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
+			return err
+		}
+		if err := p.deleteGitlabIDToUserIDMapping(userInfo.GitlabUserID); err != nil {
+			return err
+		}
+	}
 	if err := p.client.KV.Delete(userID + GitlabMigrationTokenKey); err != nil {
-		p.client.Log.Warn("can't delete legacy token in store", "err", err.Error(), "userId", userID)
-	}
-	if apiErr != nil {
-		p.client.Log.Warn("can't get GitLab user info from mattermost id, attempting best-effort cleanup",
-			"err", apiErr.Message, "user_id", userID)
-		// Fall back to best-effort cleanup using only the userID, in case the user is
-		// in a partial state (e.g., _userinfo is missing but a token key still exists).
-		p.forceDisconnectUser(userID)
-		return
-	}
-	if userInfo == nil {
-		return
-	}
-
-	if err := p.deleteGitlabUserInfo(userID); err != nil {
-		p.client.Log.Warn("can't delete user info in store", "err", err.Error, "userId", userID)
+		return errors.Wrap(err, "unable to remove legacy GitLab credentials")
 	}
 	if err := p.deleteGitlabUserToken(userID); err != nil {
-		p.client.Log.Warn("can't delete token in store", "err", err.Error, "userId", userID)
+		return err
 	}
-	if err := p.deleteGitlabToUserIDMappingIfOwned(userInfo.GitlabUsername, userID); err != nil {
-		p.client.Log.Warn("can't delete username in store", "err", err.Error, "username", userInfo.GitlabUsername)
-	}
-	if err := p.deleteGitlabIDToUserIDMapping(userInfo.GitlabUserID); err != nil {
-		p.client.Log.Warn("can't delete user id in store", "err", err.Error, "id", userInfo.GitlabUserID)
+	if err := p.deleteGitlabUserInfo(userID); err != nil {
+		return err
 	}
 
 	if user, err := p.client.User.Get(userID); err == nil && user.Props != nil && len(user.Props["git_user"]) > 0 {
@@ -782,6 +789,7 @@ func (p *Plugin) disconnectGitlabAccountLocked(userID string) {
 		nil,
 		&model.WebsocketBroadcast{UserId: userID},
 	)
+	return nil
 }
 
 // registerChimeraURL fetches the Chimera URL from server settings or env var and sets it in the plugin object.
@@ -1232,8 +1240,12 @@ func (p *Plugin) handleRevokedToken(info *gitlab.UserInfo, revokedToken *oauth2.
 		return
 	}
 
-	p.disconnectGitlabAccountLocked(info.UserID)
+	disconnectErr := p.disconnectGitlabAccountLocked(info.UserID)
 	unlock()
+	if disconnectErr != nil {
+		p.client.Log.Warn("Could not disconnect revoked GitLab account", "user_id", info.UserID, "err", disconnectErr.Error())
+		return
+	}
 
 	if !notify {
 		return

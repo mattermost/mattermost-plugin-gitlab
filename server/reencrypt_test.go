@@ -590,25 +590,20 @@ func TestDisconnectGitlabAccount_FallbackWhenUserInfoMissing(t *testing.T) {
 	p := makeReencryptPlugin(t, api)
 	mockCommonLogCalls(api)
 
-	// getGitlabUserInfoByMattermostID reads _userinfo then _gitlabtoken; both return nil → not connected.
-	// This is called twice: once in disconnectGitlabAccount and once inside forceDisconnectUser.
-	api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, nil)
-	api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(nil, nil)
+	api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, nil).Once()
+	api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(nil, nil).Once()
 
 	api.On("KVSetWithOptions", "mutex_"+testUserID+ConnectMutexKey, isNonNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("KVSetWithOptions", "mutex_"+testUserID+ConnectMutexKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 
 	api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
-	// forceDisconnectUser best-effort cleanup (no user info available).
 	api.On("KVSetWithOptions", testUserID+GitlabUserTokenKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("KVSetWithOptions", testUserID+GitlabUserInfoKey, isNilBytes, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
 	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{"git_user": "someUser"}}, nil).Once()
 	api.On("UpdateUser", mock.Anything).Return(&model.User{}, nil).Once()
 	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
-	api.On("GetDirectChannel", testUserID, "bot-user-id").Return(&model.Channel{Id: "dm-ch"}, nil).Once()
-	api.On("CreatePost", mock.Anything).Return(&model.Post{}, nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	require.NoError(t, p.disconnectGitlabAccount(testUserID))
 
 	// The websocket disconnect event must still be published despite user info being missing.
 	api.AssertCalled(t, "PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything)
@@ -634,7 +629,7 @@ func TestDisconnectGitlabAccount_OnlyRemovesOwnedUsernameMapping(t *testing.T) {
 	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{}}, nil).Once()
 	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	require.NoError(t, p.disconnectGitlabAccount(testUserID))
 
 	api.AssertNotCalled(t, "KVSetWithOptions", testGitlabUsername+GitlabUsernameKey, mock.Anything, mock.Anything)
 	api.AssertExpectations(t)
@@ -701,7 +696,7 @@ func TestDisconnectGitlabAccountDeletesLegacyToken(t *testing.T) {
 	api.On("GetUser", testUserID).Return(&model.User{Props: model.StringMap{}}, nil).Once()
 	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
 
-	p.disconnectGitlabAccount(testUserID)
+	require.NoError(t, p.disconnectGitlabAccount(testUserID))
 
 	api.AssertExpectations(t)
 }
@@ -760,4 +755,27 @@ func TestHandleRevokedTokenKeepsUnreadableConnection(t *testing.T) {
 func TestDecryptRejectsEmptyToken(t *testing.T) {
 	_, err := decrypt([]byte(testNewEncryptionKey), "")
 	require.Error(t, err)
+}
+
+func TestDisconnectKeepsIdentityOnStorageFailure(t *testing.T) {
+	for _, readFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read=%t", readFailure), func(t *testing.T) {
+			api := &plugintest.API{}
+			p := makeReencryptPlugin(t, api)
+			mockCommonLogCalls(api)
+			failure := model.NewAppError("test", "test.kv_error", nil, "kv error", 500)
+			api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, nil).Once()
+			if readFailure {
+				api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(nil, failure).Once()
+			} else {
+				api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(marshaledLegacyUserInfo(t, testOldEncryptionKey), nil).Once()
+				api.On("KVCompareAndDelete", testGitlabUsername+GitlabUsernameKey, []byte(testUserID)).Return(true, nil).Once()
+				api.On("KVSetWithOptions", fmt.Sprintf("%d%s", testGitlabUserID, GitlabIDUsernameKey), isNilBytes, mock.Anything).Return(true, nil).Once()
+				api.On("KVSetWithOptions", testUserID+GitlabMigrationTokenKey, isNilBytes, mock.Anything).Return(false, failure).Once()
+			}
+			require.Error(t, p.disconnectGitlabAccountLocked(testUserID))
+			api.AssertNotCalled(t, "PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything)
+			api.AssertExpectations(t)
+		})
+	}
 }
