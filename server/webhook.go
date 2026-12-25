@@ -417,11 +417,11 @@ func effectiveAccess(perms *gitlabLib.Permissions) gitlabLib.AccessLevelValue {
 	return level
 }
 
-func (p *Plugin) createHook(ctx context.Context, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
+func (p *Plugin) createHook(ctx context.Context, snapshot *effectiveSnapshot, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error) {
 	// If project scope
 	if project != "" {
 		var newWebhook *gitlab.WebhookInfo
-		err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 			gitProject, projErr := client.GetProject(ctx, info, token, group, project)
 			if projErr != nil {
 				return projErr
@@ -441,7 +441,7 @@ func (p *Plugin) createHook(ctx context.Context, info *gitlab.UserInfo, group, p
 
 	// If webhook is group scoped
 	var newWebhook *gitlab.WebhookInfo
-	err := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+	err := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 		resp, err := client.NewGroupHook(ctx, info, token, group, hookOptions)
 		if err != nil {
 			return err

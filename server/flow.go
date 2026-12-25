@@ -27,8 +27,10 @@ type FlowManager struct {
 	getConfiguration                func() *configuration
 	getGitlabUserInfoByMattermostID func(userID string) (*gitlab.UserInfo, *APIErrorResponse)
 	getGitlabClient                 func() gitlab.Gitlab
+	getEffectiveSnapshot            func(config *configuration) (*effectiveSnapshot, error)
 	useGitlabClient                 func(info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error
-	createHook                      func(ctx context.Context, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error)
+	useGitlabClientSnapshot         func(snapshot *effectiveSnapshot, info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error
+	createHook                      func(ctx context.Context, snapshot *effectiveSnapshot, info *gitlab.UserInfo, group, project string, hookOptions *gitlab.AddWebhookOptions) (*gitlab.WebhookInfo, error)
 	saveInstanceDetails             func(instanceName string, config *InstanceConfiguration) error
 	setDefaultInstance              func(instanceName string) error
 	isAuthorizedSysAdmin            func(userID string) (bool, error)
@@ -49,7 +51,9 @@ func (p *Plugin) NewFlowManager() (*FlowManager, error) {
 		getConfiguration:                p.getConfiguration,
 		getGitlabUserInfoByMattermostID: p.getGitlabUserInfoByMattermostID,
 		getGitlabClient:                 p.getGitlabClient,
+		getEffectiveSnapshot:            p.getEffectiveSnapshot,
 		useGitlabClient:                 p.useGitlabClient,
+		useGitlabClientSnapshot:         p.useGitlabClientSnapshot,
 		createHook:                      p.createHook,
 		saveInstanceDetails:             p.installInstance,
 		setDefaultInstance:              p.setDefaultInstance,
@@ -666,8 +670,13 @@ func (fm *FlowManager) submitWebhook(f *flow.Flow, submitted map[string]any) (fl
 	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second) // HTTP request times out after 30 seconds
 	defer cancel()
 
+	snapshot, snapErr := fm.getEffectiveSnapshot(config)
+	if snapErr != nil {
+		return "", nil, nil, snapErr
+	}
+
 	var group, project string
-	err := fm.useGitlabClient(info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
+	err := fm.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, gitlabClient gitlab.Gitlab, token *oauth2.Token) error {
 		respGroup, respProject, _, err := gitlabClient.ResolveNamespaceAndProject(ctx, info, token, namespace, config.EnablePrivateRepo)
 		if err != nil {
 			return err
@@ -713,7 +722,7 @@ func (fm *FlowManager) submitWebhook(f *flow.Flow, submitted map[string]any) (fl
 		repoOrGroup = "repository"
 	}
 
-	_, err = fm.createHook(ctx, info, group, project, hookOptions)
+	_, err = fm.createHook(ctx, snapshot, info, group, project, hookOptions)
 	if err != nil {
 		if errors.Is(err, gitlab.ErrNotFound) {
 			return "", nil, nil, errors.New("project or group was not found")

@@ -745,9 +745,14 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			hookOptions.Token = p.getConfiguration().WebhookSecret
 		}
 
+		snapshot, snapErr := p.getEffectiveSnapshot(p.getConfiguration())
+		if snapErr != nil {
+			return snapErr.Error()
+		}
+
 		namespace := parameters[1]
 		var group, project string
-		namespaceErr := p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
+		namespaceErr := p.useGitlabClientSnapshot(snapshot, info, func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error {
 			respGroup, respProject, _, err := client.ResolveNamespaceAndProject(ctx, info, token, namespace, enablePrivateRepo)
 			if err != nil {
 				return err
@@ -779,7 +784,7 @@ func (p *Plugin) webhookCommand(ctx context.Context, parameters []string, info *
 			return err.Error()
 		}
 
-		newWebhook, err := p.createHook(ctx, info, group, project, hookOptions)
+		newWebhook, err := p.createHook(ctx, snapshot, info, group, project, hookOptions)
 		if err != nil {
 			auditRec.AddErrorDesc(err.Error())
 			if errors.Is(err, gitlab.ErrForbidden) {

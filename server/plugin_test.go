@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -16,9 +17,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	gitLabAPI "github.com/xanzy/go-gitlab"
+	"go.uber.org/mock/gomock"
 	"golang.org/x/oauth2"
 
 	"github.com/mattermost/mattermost-plugin-gitlab/server/gitlab"
+	mocks "github.com/mattermost/mattermost-plugin-gitlab/server/mocks"
 	"github.com/mattermost/mattermost-plugin-gitlab/server/subscription"
 )
 
@@ -265,6 +269,8 @@ func TestGetOAuthConfig(t *testing.T) {
 		api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		api.On("GetConfig").Return(mmConfig)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -356,6 +362,8 @@ func TestGetOAuthConfig(t *testing.T) {
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
 		api.On("GetConfig").Return(mmConfig)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -396,6 +404,8 @@ func TestGetOAuthConfig(t *testing.T) {
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
 		api.On("GetConfig").Return(mmConfig)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -463,6 +473,8 @@ func TestIsConfigured(t *testing.T) {
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
 		api.On("GetConfig").Return(mmConfig)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -483,6 +495,8 @@ func TestIsConfigured(t *testing.T) {
 		api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		api.On("GetConfig").Return(mmConfig)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -838,4 +852,70 @@ func TestUninstallInstanceReconcilesConcurrentDefault(t *testing.T) {
 	assert.True(t, changed)
 	assert.Equal(t, "c", newDefault)
 	assert.Equal(t, []string{"b", "c"}, savedDefaults)
+}
+
+func TestGetEffectiveConfigReregistersCommandWhenRecoveringFromNil(t *testing.T) {
+	listJSON, _ := json.Marshal([]string{"prod"})
+	mapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"prod": {
+			GitlabURL:               "https://gitlab.example.com",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	})
+
+	p := &Plugin{
+		configuration: &configuration{DefaultInstanceName: "prod"},
+	}
+	// Cache previously resolved definitively as not configured, then marked dirty.
+	p.setEffective(nil, nil)
+	p.markEffectiveDirty()
+
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
+	api.On("KVGet", instanceConfigMapKey).Return(mapJSON, nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Once()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Once()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	eff, err := p.getEffectiveConfig(p.configuration)
+	require.NoError(t, err)
+	assert.Equal(t, "https://gitlab.example.com", eff.GitlabURL)
+	api.AssertNumberOfCalls(t, "RegisterCommand", 1)
+}
+
+func TestCreateHookUsesProvidedSnapshot(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	pinnedClient := mocks.NewMockGitlab(mockCtrl)
+	switchedClient := mocks.NewMockGitlab(mockCtrl)
+
+	p := &Plugin{
+		configuration: &configuration{EncryptionKey: testEncryptionKey},
+	}
+	// Simulate the active plugin instance switching to B after namespace resolution happened on A.
+	p.setEffective(&effectiveConfig{GitlabURL: "https://gitlab-b.example.com"}, switchedClient)
+
+	rawToken := `{"access_token":"tok-a","token_type":"Bearer","expiry":"3022-10-23T15:14:43.623638795-05:00","instance_url":"https://gitlab-a.example.com"}`
+	encryptedToken, err := encrypt([]byte(testEncryptionKey), rawToken)
+	require.NoError(t, err)
+
+	api := &plugintest.API{}
+	api.On("KVGet", "user_id"+GitlabUserTokenKey).Return([]byte(encryptedToken), nil)
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	snapshotA := &effectiveSnapshot{
+		client:      pinnedClient,
+		effective:   &effectiveConfig{GitlabURL: "https://gitlab-a.example.com"},
+		instanceURL: "https://gitlab-a.example.com",
+	}
+
+	pinnedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", "project").Return(&gitLabAPI.Project{ID: 42}, nil).Times(1)
+	pinnedClient.EXPECT().NewProjectHook(gomock.Any(), gomock.Any(), gomock.Any(), 42, gomock.Any()).Return(&gitlab.WebhookInfo{ID: 7}, nil).Times(1)
+
+	hook, err := p.createHook(context.Background(), snapshotA, &gitlab.UserInfo{UserID: "user_id"}, "group", "project", &gitlab.AddWebhookOptions{})
+	require.NoError(t, err)
+	require.NotNil(t, hook)
+	assert.Equal(t, 7, hook.ID)
 }

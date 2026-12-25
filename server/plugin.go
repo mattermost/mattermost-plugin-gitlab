@@ -347,6 +347,7 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 		}
 
 		// Adopt the fresh resolution and clear the dirty flag so subsequent calls hit the cache.
+		wasUnconfigured := !resolved || effective == nil
 		p.effective = resolvedEffective
 		p.effectiveResolved = true
 		p.effectiveDirty = false
@@ -355,6 +356,12 @@ func (p *Plugin) getEffectiveConfig(config *configuration) (*effectiveConfig, er
 			p.gitlabClient = newClient
 		}
 		p.effectiveLock.Unlock()
+
+		if wasUnconfigured {
+			if regErr := p.registerCommand(); regErr != nil {
+				p.client.Log.Warn("Failed to re-register slash command after recovering effective instance", "error", regErr.Error())
+			}
+		}
 
 		return resolvedEffective, nil
 	}

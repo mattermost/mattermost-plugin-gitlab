@@ -49,6 +49,8 @@ func TestCheckConfigured(t *testing.T) {
 		api := &plugintest.API{}
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -107,6 +109,8 @@ func TestGetChannelSubscriptions(t *testing.T) {
 		// KV-backed instance store before falling back to the legacy config set above.
 		mockAPI.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+		mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 		return &plugin, mockAPI
 	}
@@ -287,6 +291,8 @@ func setupNamespaceTestPlugin(t *testing.T, gitlabURL, gitlabGroup string, extra
 	mockAPI.On("LogAuditRec", mock.Anything).Maybe()
 	mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 	mockAPI.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
+	mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+	mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 	if extraMocks != nil {
 		extraMocks(mockAPI)
 	}
@@ -414,6 +420,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("KVGet", mock.Anything).Return(nil, nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -491,6 +499,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -543,6 +553,8 @@ func TestCompleteConnectUserToGitlab_StateValidation(t *testing.T) {
 		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 		p.oauthBroker = NewOAuthBroker(func(_ OAuthCompleteEvent) {})
@@ -721,6 +733,8 @@ func TestAttachCommentToIssueReturns400ForInvalidWebURL(t *testing.T) {
 		// KV-backed instance store before falling back to the legacy config set above.
 		mockAPI.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 		mockAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
+		mockAPI.On("GetBundlePath").Return("..", nil).Maybe()
+		mockAPI.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 		p := &Plugin{configuration: &config}
 		p.initializeAPI()
