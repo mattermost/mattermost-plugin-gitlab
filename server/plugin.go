@@ -82,6 +82,8 @@ type Plugin struct {
 	flowManager *FlowManager
 
 	oauthBroker *OAuthBroker
+	cleanupCtx  context.Context
+	stopCleanup context.CancelFunc
 
 	WebhookHandler webhook.Webhook
 
@@ -155,12 +157,16 @@ func (p *Plugin) OnActivate() error {
 	}
 	p.flowManager = flowManager
 
+	p.cleanupCtx, p.stopCleanup = context.WithCancel(context.Background())
 	p.startMCP()
 
 	return nil
 }
 
 func (p *Plugin) OnDeactivate() error {
+	if p.stopCleanup != nil {
+		p.stopCleanup()
+	}
 	p.stopMCP()
 	p.oauthBroker.Close()
 
@@ -188,11 +194,43 @@ func (p *Plugin) OnPluginClusterEvent(c *plugin.Context, ev model.PluginClusterE
 }
 
 func (p *Plugin) UserHasBeenDeactivated(c *plugin.Context, user *model.User) {
-	if info, _ := p.getGitlabUserInfoByMattermostID(user.Id); info != nil {
-		if err := p.disconnectGitlabAccount(user.Id); err != nil {
-			p.client.Log.Warn("Could not disconnect deactivated user", "user_id", user.Id, "err", err.Error())
+	if err := p.disconnectDeactivatedUser(user.Id); err != nil {
+		p.client.Log.Warn("Could not disconnect deactivated user", "user_id", user.Id, "err", err.Error())
+		go p.retryDeactivation(p.cleanupCtx, user.Id)
+	}
+}
+
+func (p *Plugin) retryDeactivation(ctx context.Context, userID string) {
+	for _, delay := range []time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if err := p.disconnectDeactivatedUser(userID); err != nil {
+			p.client.Log.Warn("Deactivation cleanup retry failed", "user_id", userID, "err", err.Error())
+		} else {
+			return
 		}
 	}
+}
+
+func (p *Plugin) disconnectDeactivatedUser(userID string) error {
+	unlock := p.lockConnect(userID)
+	if unlock == nil {
+		return errors.New("unable to lock GitLab connection for deactivation")
+	}
+	defer unlock()
+
+	// Recheck under the connect lock so a delayed retry cannot remove a new connection.
+	user, err := p.client.User.Get(userID)
+	if err != nil {
+		return err
+	}
+	if user == nil || user.DeleteAt == 0 {
+		return nil
+	}
+	return p.disconnectGitlabAccountLocked(userID)
 }
 
 func (p *Plugin) MessageWillBePosted(c *plugin.Context, post *model.Post) (*model.Post, string) {

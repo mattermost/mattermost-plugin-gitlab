@@ -4,9 +4,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
@@ -778,4 +781,60 @@ func TestDisconnectKeepsIdentityOnStorageFailure(t *testing.T) {
 			api.AssertExpectations(t)
 		})
 	}
+}
+
+func TestDisconnectCommandWithoutIdentity(t *testing.T) {
+	p, msg, api := setupInstanceCommandTest(t, []string{"production"}, map[string]InstanceConfiguration{
+		"production": {GitlabURL: "https://gitlab.example.com", GitlabOAuthClientID: "client-id", GitlabOAuthClientSecret: "client-secret"},
+	})
+	p.configuration.DefaultInstanceName = "production"
+	api.On("KVGet", testUserID+GitlabUserInfoKey).Return([]byte("{"), nil).Once()
+	api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(nil, nil).Once()
+	api.On("GetUser", testUserID).Return(&model.User{}, nil).Once()
+	api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
+	_, err := p.ExecuteCommand(nil, &model.CommandArgs{Command: "/gitlab disconnect", UserId: testUserID, ChannelId: "channel_id"})
+	require.Nil(t, err)
+	require.Contains(t, *msg, "Disconnected your GitLab account")
+	api.AssertCalled(t, "KVSetWithOptions", testUserID+GitlabUserTokenKey, isNilBytes, mock.Anything)
+}
+
+func TestDeactivationRetryChecksForReactivation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &plugintest.API{}
+		p := makeReencryptPlugin(t, api)
+		mockCommonLogCalls(api)
+		key := "mutex_" + testUserID + ConnectMutexKey
+		api.On("KVSetWithOptions", key, isNonNilBytes, mock.Anything).Return(true, nil).Twice()
+		api.On("KVSetWithOptions", key, isNilBytes, mock.Anything).Return(true, nil).Twice()
+		api.On("GetUser", testUserID).Return(nil, model.NewAppError("test", "test.kv_error", nil, "unavailable", 500)).Once()
+		api.On("GetUser", testUserID).Return(&model.User{Id: testUserID}, nil).Once()
+		p.retryDeactivation(context.Background(), testUserID)
+		api.AssertExpectations(t)
+	})
+}
+
+func TestDeactivationRetryRemovesCredentials(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &plugintest.API{}
+		p := makeReencryptPlugin(t, api)
+		mockCommonLogCalls(api)
+		p.cleanupCtx, p.stopCleanup = context.WithCancel(context.Background())
+		defer p.stopCleanup()
+		key := "mutex_" + testUserID + ConnectMutexKey
+		api.On("KVSetWithOptions", key, isNonNilBytes, mock.Anything).Return(true, nil).Twice()
+		api.On("KVSetWithOptions", key, isNilBytes, mock.Anything).Return(true, nil).Twice()
+		user := &model.User{Id: testUserID, DeleteAt: 1}
+		api.On("GetUser", testUserID).Return(user, nil).Times(3)
+		api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, model.NewAppError("test", "kv", nil, "failure", 500)).Once()
+		api.On("KVGet", testUserID+GitlabUserInfoKey).Return(nil, nil).Once()
+		api.On("KVGet", testUserID+GitlabMigrationTokenKey).Return(nil, nil).Once()
+		for _, suffix := range []string{GitlabUserInfoKey, GitlabMigrationTokenKey, GitlabUserTokenKey} {
+			api.On("KVSetWithOptions", testUserID+suffix, isNilBytes, mock.Anything).Return(true, nil).Once()
+		}
+		api.On("PublishWebSocketEvent", WsEventDisconnect, mock.Anything, mock.Anything).Return(nil).Once()
+		p.UserHasBeenDeactivated(nil, user)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		api.AssertExpectations(t)
+	})
 }
