@@ -200,12 +200,29 @@ func (p *Plugin) OnConfigurationChange() error {
 	hadConfig := p.configuration != nil
 	var previousGitlabGroup string
 	var previousEncryptionKey string
+	var previousDefaultInstanceName string
+	var previousGitlabURL string
 	if hadConfig {
 		previousGitlabGroup = strings.TrimSpace(p.configuration.GitlabGroup)
 		previousEncryptionKey = p.configuration.EncryptionKey
+		previousDefaultInstanceName = p.configuration.DefaultInstanceName
+		previousGitlabURL = normalizeInstanceURL(p.configuration.GitlabURL)
 	}
 	p.configurationLock.RUnlock()
 	newGitlabGroup := strings.TrimSpace(configuration.GitlabGroup)
+	newGitlabURL := normalizeInstanceURL(configuration.GitlabURL)
+
+	if hadConfig && p.API != nil {
+		if previousDefaultInstanceName != configuration.DefaultInstanceName {
+			if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+				return errors.Wrap(err, "failed to migrate existing user tokens before changing default instance")
+			}
+		} else if previousDefaultInstanceName == "" && previousGitlabURL != "" && previousGitlabURL != newGitlabURL {
+			if err := p.ensureTokenHostBindingMigrated(previousGitlabURL); err != nil {
+				return errors.Wrap(err, "failed to migrate existing user tokens before changing GitLab URL")
+			}
+		}
+	}
 
 	if previousEncryptionKey != "" && configuration.EncryptionKey != "" &&
 		previousEncryptionKey != configuration.EncryptionKey {

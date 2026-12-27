@@ -968,6 +968,7 @@ func TestGetEffectiveSnapshotIncludesLegacyFallback(t *testing.T) {
 
 	p := &Plugin{
 		configuration: &configuration{
+			EncryptionKey:       testEncryptionKey,
 			DefaultInstanceName: "missing-instance",
 			GitlabURL:           "https://legacy.gitlab.example.com/",
 		},
@@ -980,8 +981,12 @@ func TestGetEffectiveSnapshotIncludesLegacyFallback(t *testing.T) {
 	mmConfig := &model.Config{}
 	mmConfig.ServiceSettings.SiteURL = &siteURL
 
+	mismatchedToken, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-b","instance_url":"https://other.gitlab.example.com"}`)
+	require.NoError(t, err)
+
 	api := &plugintest.API{}
 	api.On("GetConfig").Return(mmConfig).Maybe()
+	api.On("KVGet", "user-b"+GitlabUserTokenKey).Return([]byte(mismatchedToken), nil).Once()
 	p.SetAPI(api)
 	p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -997,14 +1002,77 @@ func TestGetEffectiveSnapshotIncludesLegacyFallback(t *testing.T) {
 	assert.Equal(t, legacyEffective.ClientID, oauthCfg.ClientID)
 	assert.Equal(t, legacyEffective.ClientSecret, oauthCfg.ClientSecret)
 	assert.Equal(t, "https://legacy.gitlab.example.com/oauth/token", oauthCfg.Endpoint.TokenURL)
+
+	// Token bound to another host must be rejected against the legacy fallback snapshot.
+	gotTok, apiErr := p.getStoredGitlabUserTokenByMattermostID("user-b", snapshot.instanceURL)
+	assert.Nil(t, gotTok)
+	require.NotNil(t, apiErr)
+	assert.Contains(t, apiErr.Message, "different GitLab URL")
+}
+
+func TestGetEffectiveSnapshotRejectsRetainedClientWhenEffectiveNil(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	retainedClientA := mocks.NewMockGitlab(mockCtrl)
+
+	p := &Plugin{
+		configuration: &configuration{
+			EncryptionKey:       testEncryptionKey,
+			DefaultInstanceName: "missing-instance",
+		},
+	}
+	// Retain client A, then simulate refreshGitlabClient hitting ErrNotConfigured for missing default.
+	p.setEffective(&effectiveConfig{GitlabURL: "https://gitlab-a.example.com"}, retainedClientA, true)
+	p.setEffective(nil, nil, false)
+
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Once()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	snapshot, err := p.getEffectiveSnapshot(p.configuration)
+	assert.Nil(t, snapshot)
+	assert.ErrorIs(t, err, ErrNotConfigured)
+}
+
+func TestGetEffectiveSnapshotReturnsNotConfiguredIfEffectiveClearedConcurrently(t *testing.T) {
+	listJSON, _ := json.Marshal([]string{"prod"})
+	mapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"prod": {
+			GitlabURL:               "https://gitlab-a.example.com",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	})
+
+	p := &Plugin{
+		configuration: &configuration{
+			DefaultInstanceName: "prod",
+		},
+	}
+	// Force getEffectiveSnapshot past the fast path into getEffectiveConfig, then
+	// clear effective via a concurrent update right after getEffectiveConfig finishes.
+	p.markEffectiveDirty()
+
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil).Once()
+	api.On("KVGet", instanceConfigMapKey).Run(func(mock.Arguments) {
+		p.setEffective(nil, nil, true)
+	}).Return(mapJSON, nil).Once()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	snapshot, err := p.getEffectiveSnapshot(p.configuration)
+	assert.Nil(t, snapshot)
+	assert.ErrorIs(t, err, ErrNotConfigured)
 }
 
 func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 	mockMigrationMutex := func(api *plugintest.API) {
-		api.On("KVSetWithOptions", "mutex_gitlab-token-host-binding-lock", mock.MatchedBy(func(b []byte) bool {
+		api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.MatchedBy(func(b []byte) bool {
 			return b != nil
 		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
-		api.On("KVSetWithOptions", "mutex_gitlab-token-host-binding-lock", mock.MatchedBy(func(b []byte) bool {
+		api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.MatchedBy(func(b []byte) bool {
 			return b == nil
 		}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
 	}
@@ -1221,7 +1289,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		api.AssertNotCalled(t, "KVSet", tokenHostBindingMigratedKey, mock.Anything)
 	})
 
-	t.Run("re-encrypts with PreviousEncryptionKey when token has not rotated yet", func(t *testing.T) {
+	t.Run("re-encrypts unrotated token with current EncryptionKey under shared rotation lock", func(t *testing.T) {
 		prevKey := strings.Repeat("p", 32)
 		tokenKey := "user-prev" + GitlabUserTokenKey
 		prevBytes := encryptRaw(t, prevKey, `{"access_token":"tok-prev"}`)
@@ -1251,12 +1319,13 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 
 		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
 
-		// Must still decrypt with prevKey (not testEncryptionKey).
-		plain, err := decrypt([]byte(prevKey), string(updatedBytes))
+		// Must be encrypted with current testEncryptionKey so it cannot be stranded when PreviousEncryptionKey is cleared.
+		plain, err := decrypt([]byte(testEncryptionKey), string(updatedBytes))
 		require.NoError(t, err)
 		assert.Contains(t, plain, `"instance_url":"https://gitlab.example.com"`)
-		_, err = decrypt([]byte(testEncryptionKey), string(updatedBytes))
+		_, err = decrypt([]byte(prevKey), string(updatedBytes))
 		assert.Error(t, err)
+		api.AssertCalled(t, "KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions"))
 	})
 }
 
@@ -1283,7 +1352,7 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 	var sentinelSet bool
 
 	api := &plugintest.API{}
-	api.On("KVSetWithOptions", "mutex_gitlab-token-host-binding-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
 	api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(func(string) []byte { return currentMapJSON }, nil)
 	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
@@ -1338,4 +1407,137 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 	assert.Nil(t, tokB)
 	require.NotNil(t, apiErr)
 	assert.Contains(t, apiErr.Message, "different GitLab URL")
+}
+
+func TestInstallInstanceMigratesUnboundLegacyTokensBeforeFirstInstall(t *testing.T) {
+	const userID = "user-legacy"
+	tokenKey := userID + GitlabUserTokenKey
+
+	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-a"}`)
+	require.NoError(t, err)
+	storedBytes := []byte(enc)
+	var sentinelSet bool
+
+	api := &plugintest.API{}
+	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
+		if sentinelSet {
+			return []byte("1")
+		}
+		return nil
+	}, nil)
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
+	api.On("KVGet", instanceConfigMapKey).Return(nil, nil)
+	api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
+	api.On("KVGet", tokenKey).Return(func(string) []byte { return storedBytes }, nil)
+	api.On("KVCompareAndSet", tokenKey, mock.Anything, mock.MatchedBy(func(b []byte) bool {
+		storedBytes = b
+		return true
+	})).Return(true, nil).Once()
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte("1")).Run(func(mock.Arguments) {
+		sentinelSet = true
+	}).Return(nil).Once()
+	api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.Anything).Return(true, nil).Once()
+	api.On("KVSetWithOptions", instanceConfigNameListKey, mock.Anything, mock.Anything).Return(true, nil).Once()
+	api.On("SavePluginConfig", mock.Anything).Return(nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Maybe()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
+	api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	p := &Plugin{
+		configuration: &configuration{
+			EncryptionKey:           testEncryptionKey,
+			GitlabURL:               "https://gitlab-a.example.com/",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	require.NoError(t, p.installInstance("prod", &InstanceConfiguration{
+		GitlabURL:               "https://gitlab-b.example.com",
+		GitlabOAuthClientID:     strings.Repeat("c", 64),
+		GitlabOAuthClientSecret: strings.Repeat("d", 64),
+	}))
+	assert.True(t, sentinelSet)
+
+	tokA, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab-a.example.com")
+	assert.Nil(t, apiErr)
+	require.NotNil(t, tokA)
+	assert.Equal(t, "https://gitlab-a.example.com", tokA.InstanceURL)
+}
+
+func TestOnConfigurationChangeMigratesUnboundTokensBeforeLegacyURLChange(t *testing.T) {
+	const userID = "user-settings"
+	tokenKey := userID + GitlabUserTokenKey
+
+	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-a"}`)
+	require.NoError(t, err)
+	storedBytes := []byte(enc)
+	var sentinelSet bool
+
+	newCfg := map[string]any{
+		"gitlaburl":               "https://gitlab-b.example.com",
+		"gitlaboauthclientid":     strings.Repeat("c", 64),
+		"gitlaboauthclientsecret": strings.Repeat("d", 64),
+		"encryptionkey":           testEncryptionKey,
+	}
+
+	siteURL := "https://mattermost.example.com"
+	mmConfig := &model.Config{}
+	mmConfig.ServiceSettings.SiteURL = &siteURL
+
+	api := &plugintest.API{}
+	api.On("LoadPluginConfiguration", mock.AnythingOfType("*main.configuration")).Run(func(args mock.Arguments) {
+		cfg := args.Get(0).(*configuration)
+		cfg.GitlabURL = newCfg["gitlaburl"].(string)
+		cfg.GitlabOAuthClientID = newCfg["gitlaboauthclientid"].(string)
+		cfg.GitlabOAuthClientSecret = newCfg["gitlaboauthclientsecret"].(string)
+		cfg.EncryptionKey = newCfg["encryptionkey"].(string)
+	}).Return(nil)
+	api.On("GetConfig").Return(mmConfig).Maybe()
+	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
+		if sentinelSet {
+			return []byte("1")
+		}
+		return nil
+	}, nil)
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Maybe()
+	api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
+	api.On("KVGet", tokenKey).Return(func(string) []byte { return storedBytes }, nil)
+	api.On("KVCompareAndSet", tokenKey, mock.Anything, mock.MatchedBy(func(b []byte) bool {
+		storedBytes = b
+		return true
+	})).Return(true, nil).Once()
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte("1")).Run(func(mock.Arguments) {
+		sentinelSet = true
+	}).Return(nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Maybe()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	p := &Plugin{
+		configuration: &configuration{
+			EncryptionKey:           testEncryptionKey,
+			GitlabURL:               "https://gitlab-a.example.com/",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	require.NoError(t, p.OnConfigurationChange())
+	assert.True(t, sentinelSet)
+	assert.Equal(t, "https://gitlab-b.example.com", p.getConfiguration().GitlabURL)
+
+	tokA, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab-a.example.com")
+	assert.Nil(t, apiErr)
+	require.NotNil(t, tokA)
+	assert.Equal(t, "https://gitlab-a.example.com", tokA.InstanceURL)
 }

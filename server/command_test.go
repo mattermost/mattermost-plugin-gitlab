@@ -62,7 +62,8 @@ type subscribeCommandTest struct {
 
 const (
 	subscribeSuccessMessage = "Successfully subscribed to group/project.\nA Webhook is needed, run ```/gitlab webhook add group/project``` to create one now."
-	testGitlabToken         = `{"access_token":"6328a1014b19f741489b48cdc4291d93aa2957b0cea67335a34dcdadaf212139","token_type":"Bearer","refresh_token":"e6453b621e8979214c9f8a1b0e1e39723df8af11cef5e0d613a2cb2e39bdfeb7","expiry":"3022-10-23T15:14:43.623638795-05:00"}`
+	testGitlabInstanceURL   = "https://gitlab.example.com"
+	testGitlabToken         = `{"access_token":"6328a1014b19f741489b48cdc4291d93aa2957b0cea67335a34dcdadaf212139","token_type":"Bearer","refresh_token":"e6453b621e8979214c9f8a1b0e1e39723df8af11cef5e0d613a2cb2e39bdfeb7","expiry":"3022-10-23T15:14:43.623638795-05:00","instance_url":"https://gitlab.example.com"}`
 	testEncryptionKey       = `shD-LC2DElnQzUO50cbvlOvjsNnzfEbk`
 )
 
@@ -586,11 +587,11 @@ func TestListWebhookCommand(t *testing.T) {
 			case "project":
 				mockedClient.EXPECT().GetProjectHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, nil)
 				mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "project", false, nil)
-				p.gitlabClient = mockedClient
+				p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 			case "group":
 				mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, nil)
 				mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
-				p.gitlabClient = mockedClient
+				p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 			}
 
 			got := p.webhookCommand(context.Background(), test.parameters, &gitlab.UserInfo{}, true)
@@ -605,7 +606,7 @@ func TestListWebhookCommandNamespaceNotAllowed(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("other-group", "project", false, nil)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	encryptedToken, _ := encrypt([]byte(testEncryptionKey), testGitlabToken)
 
@@ -702,7 +703,7 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 		}
 	}
 
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = &test.mattermostURL
@@ -928,7 +929,7 @@ func TestAddWebhookCommand(t *testing.T) {
 						return test.webhook, nil
 					})
 			}
-			p.gitlabClient = mockedClient
+			p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 			p.client = newAddWebhookTestClient(p, test.siteURL)
 
@@ -978,7 +979,7 @@ func TestAddWebhookCommandCustomURLRequiresToken(t *testing.T) {
 			p := new(Plugin)
 
 			mockCtrl := gomock.NewController(t)
-			p.gitlabClient = mocks.NewMockGitlab(mockCtrl)
+			p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocks.NewMockGitlab(mockCtrl), false)
 			p.client = newAddWebhookTestClient(p, "https://example.com")
 
 			got := p.webhookCommand(context.Background(), test.parameters, &gitlab.UserInfo{}, true)
@@ -1013,7 +1014,7 @@ func TestAddWebhookCommandNamespaceNotAllowed(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("other-group", "project", false, nil)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = new("https://example.com")
@@ -1045,7 +1046,7 @@ func TestAddWebhookCommandForbidden(t *testing.T) {
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "project", false, nil)
 	mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{ID: 4}, nil)
 	mockedClient.EXPECT().NewProjectHook(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, gitlab.ErrForbidden)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = new("https://example.com")
@@ -1074,7 +1075,7 @@ func TestListWebhookCommandForbidden(t *testing.T) {
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
 	mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, gitlab.ErrForbidden)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	encryptedToken, _ := encrypt([]byte(testEncryptionKey), testGitlabToken)
 

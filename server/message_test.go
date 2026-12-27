@@ -154,7 +154,7 @@ func newMessageTemplatePlugin(t *testing.T, userID string, subscriptions []byte)
 
 	p := new(Plugin)
 	p.configuration = &configuration{EncryptionKey: testEncryptionKey, GitlabURL: "https://gitlab.example.com/", EnableNotify: true}
-	p.gitlabClient = mocked
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocked, false)
 
 	api := &plugintest.API{}
 	api.On("GetChannelMember", "chan", userID).Return(&model.ChannelMember{ChannelId: "chan", UserId: userID}, nil)

@@ -435,7 +435,7 @@ func TestNotifyDeliveryRefusesWhenVisibilityCannotBeConfirmed(t *testing.T) {
 
 	api := &plugintest.API{}
 	p, rec := newNotifyDeliveryPluginWithAPI(t, api, nil, true)
-	p.gitlabClient = mocked
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocked, false)
 	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
 
 	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"project":"group/proj","text":"secret output"}`))
@@ -482,7 +482,7 @@ func newNotifyDeliveryPluginWithAPI(t *testing.T, api *plugintest.API, project *
 		ctrl := gomock.NewController(t)
 		mocked := mocks.NewMockGitlab(ctrl)
 		mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), "group", "proj").Return(project, nil)
-		p.gitlabClient = mocked
+		p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocked, false)
 	}
 	return p, httptest.NewRecorder()
 }
@@ -505,7 +505,7 @@ func stubPublicNotifyProject(t *testing.T, p *Plugin, namespace, project string)
 	mocked.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), namespace, project).Return(&gitlabLib.Project{
 		Visibility: gitlabLib.PublicVisibility,
 	}, nil)
-	p.gitlabClient = mocked
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocked, false)
 }
 
 func stubPublicNotifyGroup(t *testing.T, p *Plugin, group string) {
@@ -515,5 +515,5 @@ func stubPublicNotifyGroup(t *testing.T, p *Plugin, group string) {
 	mocked.EXPECT().GetGroup(gomock.Any(), gomock.Any(), gomock.Any(), group, "").Return(&gitlabLib.Group{
 		Visibility: gitlabLib.PublicVisibility,
 	}, nil)
-	p.gitlabClient = mocked
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocked, false)
 }

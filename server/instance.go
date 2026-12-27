@@ -83,6 +83,11 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 	}
 
 	setAsDefaultInstance := instanceConfigMap == nil
+	if setAsDefaultInstance {
+		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+			return fmt.Errorf("failed to migrate existing user tokens before installing the first instance: %w", err)
+		}
+	}
 
 	updatedConfigMap := maps.Clone(instanceConfigMap)
 	if updatedConfigMap == nil {

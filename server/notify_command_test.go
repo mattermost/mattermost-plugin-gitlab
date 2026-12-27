@@ -106,7 +106,7 @@ func runNotifyAdd(t *testing.T, parameters []string) (string, []gitlab.CIVariabl
 			got = append(got, variable)
 			return nil
 		}).Times(2)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	siteURL := "https://example.com"

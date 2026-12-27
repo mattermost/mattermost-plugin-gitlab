@@ -435,16 +435,14 @@ func (p *Plugin) getEffectiveSnapshot(config *configuration) (*effectiveSnapshot
 	client, effective, resolved, dirty := p.gitlabClient, p.effective, p.effectiveResolved, p.effectiveDirty
 	p.effectiveLock.RUnlock()
 
-	if !resolved && !dirty && client != nil {
-		var instanceURL string
-		if effective != nil {
-			instanceURL = normalizeInstanceURL(effective.GitlabURL)
+	if !resolved && !dirty && client != nil && effective != nil {
+		if instanceURL := normalizeInstanceURL(effective.GitlabURL); instanceURL != "" {
+			return &effectiveSnapshot{
+				client:      client,
+				effective:   effective,
+				instanceURL: instanceURL,
+			}, nil
 		}
-		return &effectiveSnapshot{
-			client:      client,
-			effective:   effective,
-			instanceURL: instanceURL,
-		}, nil
 	}
 
 	// Ensure cache is resolved or retried if dirty before capturing the snapshot atomically.
@@ -454,15 +452,21 @@ func (p *Plugin) getEffectiveSnapshot(config *configuration) (*effectiveSnapshot
 	client, effective = p.gitlabClient, p.effective
 	p.effectiveLock.RUnlock()
 
-	if err == nil && effective != nil {
-		return &effectiveSnapshot{
-			client:      client,
-			effective:   effective,
-			instanceURL: normalizeInstanceURL(effective.GitlabURL),
-		}, nil
+	if err != nil {
+		return nil, err
 	}
-
-	return nil, err
+	if effective == nil {
+		return nil, ErrNotConfigured
+	}
+	instanceURL := normalizeInstanceURL(effective.GitlabURL)
+	if instanceURL == "" {
+		return nil, ErrNotConfigured
+	}
+	return &effectiveSnapshot{
+		client:      client,
+		effective:   effective,
+		instanceURL: instanceURL,
+	}, nil
 }
 
 func (p *Plugin) oauthConfigForSnapshot(snapshot *effectiveSnapshot) (*oauth2.Config, error) {
@@ -1755,7 +1759,7 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 		return nil
 	}
 
-	mutex, err := cluster.NewMutex(p.API, "gitlab-token-host-binding-lock")
+	mutex, err := cluster.NewMutex(p.API, "gitlab-reencrypt-lock")
 	if err != nil {
 		return fmt.Errorf("failed to create token host binding migration mutex: %w", err)
 	}
@@ -1826,8 +1830,9 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 }
 
 // bindUnboundUserToken sets instance_url on a single stored user token if it is
-// currently unset, preserving all existing JSON fields and the encryption key used
-// to decrypt it (so it does not race with encryption key rotation).
+// currently unset, preserving all existing JSON fields. It runs under
+// gitlab-reencrypt-lock and re-encrypts with the current EncryptionKey so it
+// cannot strand tokens on PreviousEncryptionKey during key rotation.
 func (p *Plugin) bindUnboundUserToken(kvKey, normalizedURL string) error {
 	const maxRetries = 5
 	userID := strings.TrimSuffix(kvKey, GitlabUserTokenKey)
@@ -1842,23 +1847,15 @@ func (p *Plugin) bindUnboundUserToken(kvKey, normalizedURL string) error {
 		}
 
 		config := p.getConfiguration()
+		if config.EncryptionKey == "" {
+			return errors.New("encryption key is empty")
+		}
 		tokenStr := string(tokenBytes)
 
-		var plainJSON string
-		var usedKey string
-		var decErr error
-		if config.EncryptionKey != "" {
-			plainJSON, decErr = decrypt([]byte(config.EncryptionKey), tokenStr)
-			if decErr == nil {
-				usedKey = config.EncryptionKey
-			}
-		} else {
-			decErr = errors.New("encryption key is empty")
-		}
+		plainJSON, decErr := decrypt([]byte(config.EncryptionKey), tokenStr)
 		if decErr != nil && config.PreviousEncryptionKey != "" {
 			if fallback, fbErr := decrypt([]byte(config.PreviousEncryptionKey), tokenStr); fbErr == nil {
 				plainJSON = fallback
-				usedKey = config.PreviousEncryptionKey
 				decErr = nil
 			}
 		}
@@ -1888,7 +1885,7 @@ func (p *Plugin) bindUnboundUserToken(kvKey, normalizedURL string) error {
 			return nil
 		}
 
-		reEncrypted, err := encrypt([]byte(usedKey), string(updatedJSON))
+		reEncrypted, err := encrypt([]byte(config.EncryptionKey), string(updatedJSON))
 		if err != nil {
 			return fmt.Errorf("failed to encrypt updated token for user %s: %w", userID, err)
 		}

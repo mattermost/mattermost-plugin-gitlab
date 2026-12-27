@@ -361,7 +361,7 @@ func setupNamespaceTestPlugin(t *testing.T, gitlabURL, gitlabGroup string, extra
 	p.initializeAPI()
 	p.SetAPI(mockAPI)
 	p.client = pluginapi.NewClient(mockAPI, p.Driver)
-	p.gitlabClient = gitlab.New(config.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed)
+	p.setEffective(&effectiveConfig{GitlabURL: config.GitlabURL}, gitlab.New(config.GitlabURL, config.GitlabGroup, p.isNamespaceAllowed), false)
 	return p
 }
 
