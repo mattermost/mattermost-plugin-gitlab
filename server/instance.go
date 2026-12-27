@@ -181,6 +181,9 @@ func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, ne
 	// Update DefaultInstanceName before mutating KV so a SavePluginConfig failure leaves the
 	// instance intact and allows the admin to retry uninstall cleanly.
 	if p.getConfiguration().DefaultInstanceName == instanceName {
+		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+			return false, "", fmt.Errorf("failed to migrate existing user tokens before changing default instance: %w", err)
+		}
 		defaultChanged = true
 		if len(remaining) > 0 {
 			newDefault = remaining[0]
@@ -275,6 +278,22 @@ func (p *Plugin) updateInstance(instanceName string, config *InstanceConfigurati
 		return fmt.Errorf("instance name '%s' does not exist: %w", instanceName, ErrInstanceNotFound)
 	}
 
+	if p.getConfiguration().DefaultInstanceName == instanceName {
+		var instanceConfigMap map[string]InstanceConfiguration
+		if err := p.client.KV.Get(instanceConfigMapKey, &instanceConfigMap); err != nil {
+			p.client.Log.Error("Failed to load instance config map while updating instance", "error", err)
+			return fmt.Errorf("failed to load instance config map")
+		}
+		if existing, ok := instanceConfigMap[instanceName]; ok && normalizeInstanceURL(existing.GitlabURL) != normalizeInstanceURL(config.GitlabURL) {
+			if config.GitlabOAuthClientSecret == "" {
+				return ErrOAuthSecretRequiredForURLChange
+			}
+			if err := p.ensureTokenHostBindingMigrated(existing.GitlabURL); err != nil {
+				return fmt.Errorf("failed to migrate existing user tokens before updating GitLab URL: %w", err)
+			}
+		}
+	}
+
 	err := p.client.KV.SetAtomicWithRetries(instanceConfigMapKey, func(oldValue []byte) (any, error) {
 		var instanceConfigMap map[string]InstanceConfiguration
 		if len(oldValue) > 0 {
@@ -322,6 +341,12 @@ func (p *Plugin) setDefaultInstance(instanceName string) error {
 
 	if !slices.Contains(instanceList, instanceName) {
 		return fmt.Errorf("instance '%s' does not exist", instanceName)
+	}
+
+	if p.getConfiguration().DefaultInstanceName != instanceName {
+		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+			return fmt.Errorf("failed to migrate existing user tokens before changing default instance: %w", err)
+		}
 	}
 
 	return p.saveDefaultInstanceName(instanceName)

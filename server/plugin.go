@@ -35,6 +35,7 @@ import (
 const (
 	GitlabUserInfoKey             = "_userinfo"
 	GitlabUserTokenKey            = "_usertoken"
+	tokenHostBindingMigratedKey   = "Gitlab_Token_Host_Binding_Migrated"
 	GitlabMigrationTokenKey       = "_gitlabtoken"
 	TokenMutexKey                 = "-oauth-token" //#nosec G101 -- False positive
 	ConnectMutexKey               = "-gitlab-connect"
@@ -158,6 +159,10 @@ func (p *Plugin) OnActivate() error {
 		return errors.Wrap(err, "failed to create flow manager")
 	}
 	p.flowManager = flowManager
+
+	if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+		p.client.Log.Warn("Failed to backfill user token host bindings during activation; will retry before any URL or default change", "error", err.Error())
+	}
 
 	p.startMCP()
 
@@ -431,8 +436,14 @@ func (p *Plugin) getEffectiveSnapshot(config *configuration) (*effectiveSnapshot
 	p.effectiveLock.RUnlock()
 
 	if !resolved && !dirty && client != nil {
+		var instanceURL string
+		if effective != nil {
+			instanceURL = normalizeInstanceURL(effective.GitlabURL)
+		}
 		return &effectiveSnapshot{
-			client: client,
+			client:      client,
+			effective:   effective,
+			instanceURL: instanceURL,
 		}, nil
 	}
 
@@ -857,9 +868,13 @@ func (p *Plugin) getStoredGitlabUserTokenByMattermostID(userID string, expectedU
 
 	normalizedExpected := normalizeInstanceURL(expectedURL)
 	if normalizedExpected != "" && normalizeInstanceURL(stored.InstanceURL) != normalizedExpected {
+		msg := "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect."
+		if normalizeInstanceURL(stored.InstanceURL) == "" {
+			msg = "Your GitLab connection needs to be updated to verify your GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect."
+		}
 		return nil, &APIErrorResponse{
 			ID:         APIErrorIDNotConnected,
-			Message:    "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
+			Message:    msg,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
@@ -1725,4 +1740,167 @@ func (p *Plugin) logWarnings(warnings []string) {
 	for _, warning := range warnings {
 		p.client.Log.Warn(warning)
 	}
+}
+
+// ensureTokenHostBindingMigrated performs a one-time backfill that binds existing
+// tokens lacking instance_url to the current effective GitLab URL (or overrideURL
+// when provided prior to a URL edit). It must complete without transient KV errors
+// before writing the sentinel key.
+func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
+	data, appErr := p.API.KVGet(tokenHostBindingMigratedKey)
+	if appErr != nil {
+		return fmt.Errorf("failed to check token host binding migration state: %w", appErr)
+	}
+	if data != nil {
+		return nil
+	}
+
+	mutex, err := cluster.NewMutex(p.API, "gitlab-token-host-binding-lock")
+	if err != nil {
+		return fmt.Errorf("failed to create token host binding migration mutex: %w", err)
+	}
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	data, appErr = p.API.KVGet(tokenHostBindingMigratedKey)
+	if appErr != nil {
+		return fmt.Errorf("failed to re-check token host binding migration state: %w", appErr)
+	}
+	if data != nil {
+		return nil
+	}
+
+	const keysPerPage = 1000
+	var allKeys []string
+	for page := 0; ; page++ {
+		rawKeys, listErr := p.API.KVList(page, keysPerPage)
+		if listErr != nil {
+			return fmt.Errorf("failed to list KV keys during token host binding migration: %w", listErr)
+		}
+		for _, key := range rawKeys {
+			if strings.HasSuffix(key, GitlabUserTokenKey) {
+				allKeys = append(allKeys, key)
+			}
+		}
+		if len(rawKeys) < keysPerPage {
+			break
+		}
+	}
+
+	if len(allKeys) > 0 {
+		targetURL := normalizeInstanceURL(overrideURL)
+		if targetURL == "" {
+			config := p.getConfiguration()
+			if config.UsePreregisteredApplication {
+				targetURL = normalizeInstanceURL(config.GitlabURL)
+			} else {
+				effective, resErr := p.resolveEffectiveConfig(config)
+				if resErr != nil {
+					return fmt.Errorf("failed to resolve current GitLab instance URL for token host binding migration: %w", resErr)
+				}
+				if effective != nil {
+					targetURL = normalizeInstanceURL(effective.GitlabURL)
+				}
+			}
+		}
+		if targetURL == "" {
+			return errors.New("cannot backfill token host bindings without a configured GitLab URL")
+		}
+
+		var firstErr error
+		for _, key := range allKeys {
+			if bindErr := p.bindUnboundUserToken(key, targetURL); bindErr != nil && firstErr == nil {
+				firstErr = bindErr
+			}
+		}
+		if firstErr != nil {
+			return firstErr
+		}
+	}
+
+	if setErr := p.API.KVSet(tokenHostBindingMigratedKey, []byte("1")); setErr != nil {
+		return fmt.Errorf("failed to mark token host binding migration complete: %w", setErr)
+	}
+
+	return nil
+}
+
+// bindUnboundUserToken sets instance_url on a single stored user token if it is
+// currently unset, preserving all existing JSON fields and the encryption key used
+// to decrypt it (so it does not race with encryption key rotation).
+func (p *Plugin) bindUnboundUserToken(kvKey, normalizedURL string) error {
+	const maxRetries = 5
+	userID := strings.TrimSuffix(kvKey, GitlabUserTokenKey)
+
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		tokenBytes, appErr := p.API.KVGet(kvKey)
+		if appErr != nil {
+			return fmt.Errorf("failed to read token for user %s: %w", userID, appErr)
+		}
+		if tokenBytes == nil {
+			return nil
+		}
+
+		config := p.getConfiguration()
+		tokenStr := string(tokenBytes)
+
+		var plainJSON string
+		var usedKey string
+		var decErr error
+		if config.EncryptionKey != "" {
+			plainJSON, decErr = decrypt([]byte(config.EncryptionKey), tokenStr)
+			if decErr == nil {
+				usedKey = config.EncryptionKey
+			}
+		} else {
+			decErr = errors.New("encryption key is empty")
+		}
+		if decErr != nil && config.PreviousEncryptionKey != "" {
+			if fallback, fbErr := decrypt([]byte(config.PreviousEncryptionKey), tokenStr); fbErr == nil {
+				plainJSON = fallback
+				usedKey = config.PreviousEncryptionKey
+				decErr = nil
+			}
+		}
+		if decErr != nil {
+			p.client.Log.Warn("Skipping token host binding backfill for undecryptable token", "user_id", userID, "error", decErr.Error())
+			return nil
+		}
+
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(plainJSON), &raw); err != nil || raw == nil {
+			errMsg := "token JSON is null"
+			if err != nil {
+				errMsg = err.Error()
+			}
+			p.client.Log.Warn("Skipping token host binding backfill for invalid token JSON", "user_id", userID, "error", errMsg)
+			return nil
+		}
+
+		if existingURL, ok := raw["instance_url"].(string); ok && normalizeInstanceURL(existingURL) != "" {
+			return nil
+		}
+
+		raw["instance_url"] = normalizedURL
+		updatedJSON, err := json.Marshal(raw)
+		if err != nil {
+			p.client.Log.Warn("Skipping token host binding backfill due to JSON marshal failure", "user_id", userID, "error", err.Error())
+			return nil
+		}
+
+		reEncrypted, err := encrypt([]byte(usedKey), string(updatedJSON))
+		if err != nil {
+			return fmt.Errorf("failed to encrypt updated token for user %s: %w", userID, err)
+		}
+
+		swapped, appErr := p.API.KVCompareAndSet(kvKey, tokenBytes, []byte(reEncrypted))
+		if appErr != nil {
+			return fmt.Errorf("failed to update token for user %s: %w", userID, appErr)
+		}
+		if swapped {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("exceeded retries updating token host binding for user %s", userID)
 }
