@@ -1,12 +1,11 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useState, useEffect} from 'react';
+import React, {useState, useEffect, useRef} from 'react';
 import ReactSelect, {OnChangeValue} from 'react-select';
 import {Theme} from 'mattermost-redux/selectors/entities/preferences';
 
 import {getStyleForReactSelect} from 'src/utils/styles';
-import {usePrevious} from 'src/hooks/use_previous';
 
 import {OnChangeType, SelectionType, ErrorType} from 'src/types/common';
 
@@ -27,52 +26,59 @@ const IssueAttributeSelector = ({isMulti, projectName, theme, label, onChange, l
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [error, setError] = useState<string>('');
 
-    useEffect(() => {
-        if (projectName) {
-            loadSelectOptions();
-        }
-    }, [projectName]);
-
-    const prevProjectName = usePrevious(projectName);
+    // Options load asynchronously, so filter against what is selected when they arrive.
+    const selectionRef = useRef(selection);
+    selectionRef.current = selection;
 
     useEffect(() => {
-        if (projectName && prevProjectName !== projectName) {
-            loadSelectOptions();
-        }
-    }, [projectName]);
+        let isStale = false;
 
-    const loadSelectOptions = async () => {
-        setIsLoading(true);
+        const loadSelectOptions = async () => {
+            setIsLoading(true);
 
-        try {
-            const loadedOptions = await loadOptions();
+            let loadedOptions: SelectionType[] = [];
+            let errorMessage = '';
+            try {
+                loadedOptions = await loadOptions();
+            } catch (e) {
+                errorMessage = (e as ErrorType).message;
+            }
+
+            // Another project was selected in the meantime
+            if (isStale) {
+                return;
+            }
+
             filterSelection(loadedOptions);
             setOptions(loadedOptions);
             setIsLoading(false);
-            setError('');
-        } catch (e) {
-            filterSelection([]);
-            const err = e as ErrorType;
-            setOptions([]);
-            setIsLoading(false);
-            setError(err.message);
+            setError(errorMessage);
+        };
+
+        if (projectName) {
+            loadSelectOptions();
         }
-    };
+
+        return () => {
+            isStale = true;
+        };
+    }, [projectName]);
 
     const filterSelection = (loadedOptions: Array<SelectionType>) => {
-        if (!selection) {
+        const currentSelection = selectionRef.current;
+        if (!currentSelection) {
             return;
         }
 
         if (isMulti) {
-            const selectionValues = (selection as SelectionType[]).map((s) => s.value);
+            const selectionValues = (currentSelection as SelectionType[]).map((s) => s.value);
             const filtered = loadedOptions.filter((option) => selectionValues.includes(option.value));
             onChange(filtered);
             return;
         }
 
         for (const option of loadedOptions) {
-            if (option.value === (selection as SelectionType).value) {
+            if (option.value === (currentSelection as SelectionType).value) {
                 onChange(option);
                 return;
             }
