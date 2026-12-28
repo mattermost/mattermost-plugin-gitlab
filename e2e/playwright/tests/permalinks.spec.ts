@@ -8,20 +8,13 @@ import {createSandbox, destroySandbox, type Sandbox} from '../support/sandbox';
 import {ensureConnected, postWithText} from '../support/ui';
 
 // The code-preview feature (MessageWillBePosted) expands GitLab blob permalinks in a
-// post into an inline code block. It cannot run against this stack as the plugin ships:
-//   - gitlabPermalinkRegex in server/plugin.go only matches the literal host
-//     "gitlab.com", so a self-hosted gitlab.test permalink is never recognized.
-//   - EnableCodePreview defaults to "public", which skips private projects, and the
-//     sandbox projects are private.
-// The first is a product bug, to be tracked in a separate ticket: code previews never
-// work for self-hosted GitLab. The test is kept as fixme to document the intended
-// behavior. Enabling it needs that fix plus a public project or EnableCodePreview
-// relaxed for the run.
+// post into an inline code block. EnableCodePreview defaults to "public", so the
+// project has to be public.
 test.describe('code preview permalinks', () => {
     let sandbox: Sandbox;
 
     test.beforeEach(async () => {
-        sandbox = await createSandbox();
+        sandbox = await createSandbox('owner', 'public');
     });
 
     test.afterEach(async () => {
@@ -32,9 +25,9 @@ test.describe('code preview permalinks', () => {
      * @objective Verify a GitLab blob permalink in a post is expanded into an inline code preview
      *
      * @precondition
-     * A new project the connected user owns has a file to preview
+     * A new public project the connected user owns has a file to preview
      */
-    test.fixme('expands a GitLab blob permalink into a code preview', {tag: '@gitlab_plugin'}, async ({pw}) => {
+    test('expands a GitLab blob permalink into a code preview', {tag: '@gitlab_plugin'}, async ({pw}) => {
         const {root, project} = sandbox;
         const branch = project.default_branch;
         const fileName = `${uniquePath('preview')}.md`;

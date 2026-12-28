@@ -90,6 +90,8 @@ type Plugin struct {
 	// on instance install/uninstall, while request goroutines read them concurrently.
 	effectiveLock sync.RWMutex
 	gitlabClient  gitlab.Gitlab
+	// permalinkRegex matches permalinks on the host gitlabClient talks to.
+	permalinkRegex *regexp.Regexp
 	// effective is the last definitively resolved instance configuration, and is nil once
 	// resolution definitively reports that nothing is configured. effectiveResolved
 	// distinguishes that from never having resolved successfully.
@@ -100,8 +102,24 @@ type Plugin struct {
 	mcpServer mcpServer
 }
 
-// gitlabPermalinkRegex is used to parse gitlab permalinks in post messages.
-var gitlabPermalinkRegex = regexp.MustCompile(`https?://(?P<haswww>www\.)?gitlab\.com/(?P<user>[\w/.?-]+)/(?P<repo>[\w-]+)/-/blob/(?P<commit>\w+)/(?P<path>[\w-/.]+)#(?P<line>[\w-]+)?`)
+// newPermalinkRegex returns the regex used to parse permalinks to the given GitLab instance in
+// post messages, or nil if the URL is invalid. The URL may include a path, as GitLab can be
+// served from a relative URL.
+func newPermalinkRegex(gitlabURL string) *regexp.Regexp {
+	if gitlabURL == "" {
+		gitlabURL = gitlab.Gitlabdotcom
+	}
+
+	u, err := url.Parse(gitlabURL)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+
+	host := regexp.QuoteMeta(strings.TrimPrefix(strings.ToLower(u.Host), "www."))
+	basePath := regexp.QuoteMeta(strings.TrimRight(u.EscapedPath(), "/"))
+
+	return regexp.MustCompile(`https?://(?P<haswww>www\.)?(?i:` + host + `)` + basePath + `/(?P<user>[\w/.?-]+)/(?P<repo>[\w-]+)/-/blob/(?P<commit>\w+)/(?P<path>[\w-/.]+)#(?P<line>[\w-]+)?`)
+}
 
 // NewPlugin returns an instance of a Plugin.
 func NewPlugin() *Plugin {
@@ -280,7 +298,15 @@ func (p *Plugin) setEffective(effective *effectiveConfig, client gitlab.Gitlab, 
 	p.effectiveResolved = definitive
 	if client != nil {
 		p.gitlabClient = client
+		p.permalinkRegex = newPermalinkRegex(effective.GitlabURL)
 	}
+}
+
+func (p *Plugin) getPermalinkRegex() *regexp.Regexp {
+	p.effectiveLock.RLock()
+	defer p.effectiveLock.RUnlock()
+
+	return p.permalinkRegex
 }
 
 // getEffectiveConfig returns the effective instance configuration, preferring the value cached

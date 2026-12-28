@@ -59,9 +59,7 @@ GitLab Community Edition has no group webhooks, so the group-subscription test a
 | `post_actions` | Create GitLab issue (incl. label, assignee, and milestone) and attach to issue from the post menu, and `/gitlab issue create` |
 | `webapp_integrations` | Link tooltips and the profile popover attribute |
 | `pipelines` | `/gitlab pipelines run`, pipeline, job, and deployment posts on the runner, and the failed-pipeline DM |
-| `permalinks` | Blob permalink code previews (`fixme`, see below) |
-
-`permalinks` is a `fixme`: the code-preview feature only recognizes `gitlab.com` permalinks (`gitlabPermalinkRegex` in `server/plugin.go` is anchored to that host) and `EnableCodePreview` defaults to `public`, which skips the suite's private projects. That host restriction is a product bug (code previews never work for self-hosted GitLab) and will be tracked in a separate ticket. Exercising it against the self-hosted `gitlab.test` stack needs the regex to accept the configured host.
+| `permalinks` | Blob permalink code previews |
 
 ### Writing tests
 

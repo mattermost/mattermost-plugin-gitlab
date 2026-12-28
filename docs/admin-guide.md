@@ -63,7 +63,7 @@ The `/gitlab setup` wizard saves the GitLab URL and OAuth credentials in the plu
 | Enable Private Repositories | off | Allows subscriptions and deliveries for private projects. Off refuses them. |
 | Enable Notify Posts | off | Turns on CI notify posts. See the [CI notify guide](ci-notify.md). |
 | Enable Child Pipelines Notification | on | Posts updates for child pipelines when a pipeline subscription exists in a channel. |
-| Enable Code Previews | Enable for public projects | Controls whether permalinks to GitLab files expand into a preview. Options: public projects only, public and private projects, or disabled. The second option can post confidential code into public channels. Only `gitlab.com` permalinks expand; self-managed GitLab URLs do not. |
+| Enable Code Previews | Enable for public projects | Controls whether permalinks to GitLab files expand into a preview. Options: public projects only, public and private projects, or disabled. The second option can post confidential code into public channels. Only permalinks on the configured GitLab instance expand. |
 
 Treat the Webhook Secret and the Encryption Key as credentials. Changing the Encryption Key starts token re-encryption and keeps the previous key as a fallback, so users whose tokens migrate do not need to reconnect. Users only need to reconnect if migration fails for their token.
 

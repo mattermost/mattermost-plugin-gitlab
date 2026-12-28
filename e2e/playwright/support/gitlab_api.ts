@@ -6,6 +6,8 @@ import type {GitlabCredentials} from './credentials';
 const ACCESS_LEVELS = {guest: 10, owner: 50};
 const POLL_INTERVAL_MS = 1000;
 
+export type Visibility = 'private' | 'public';
+
 export type AccessLevel = keyof typeof ACCESS_LEVELS;
 
 export type GitlabGroup = {
@@ -83,20 +85,20 @@ export class GitlabApi {
         return new GitlabApi(credentials, credentials.e2e_token);
     }
 
-    async createGroup(path: string): Promise<GitlabGroup> {
+    async createGroup(path: string, visibility: Visibility = 'private'): Promise<GitlabGroup> {
         return this.request('POST', '/groups', {
             name: path,
             path,
-            visibility: 'private',
+            visibility,
         });
     }
 
-    async createProject(groupId: number, path: string): Promise<GitlabProject> {
+    async createProject(groupId: number, path: string, visibility: Visibility = 'private'): Promise<GitlabProject> {
         const project = await this.request<GitlabProject>('POST', '/projects', {
             name: path,
             path,
             namespace_id: groupId,
-            visibility: 'private',
+            visibility,
             initialize_with_readme: true,
         });
         project.default_branch = await this.waitForDefaultBranch(project.id);

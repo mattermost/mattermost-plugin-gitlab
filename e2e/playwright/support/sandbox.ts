@@ -2,9 +2,9 @@
 // See LICENSE.txt for license information.
 
 import {loadCredentials, type GitlabCredentials} from './credentials';
-import {GitlabApi, uniquePath, type AccessLevel, type GitlabGroup, type GitlabProject} from './gitlab_api';
+import {GitlabApi, uniquePath, type AccessLevel, type GitlabGroup, type GitlabProject, type Visibility} from './gitlab_api';
 
-// A private group and project owned by root. The connected GitLab user joins the
+// A group and project owned by root, private by default. The connected GitLab user joins the
 // group with the given access, or not at all when access is 'none'.
 export type Sandbox = {
     credentials: GitlabCredentials;
@@ -15,11 +15,11 @@ export type Sandbox = {
     path: string;
 };
 
-export async function createSandbox(access: AccessLevel | 'none' = 'owner'): Promise<Sandbox> {
+export async function createSandbox(access: AccessLevel | 'none' = 'owner', visibility: Visibility = 'private'): Promise<Sandbox> {
     const credentials = loadCredentials();
     const root = new GitlabApi(credentials);
-    const group = await root.createGroup(uniquePath('e2e'));
-    const project = await root.createProject(group.id, 'repo');
+    const group = await root.createGroup(uniquePath('e2e'), visibility);
+    const project = await root.createProject(group.id, 'repo', visibility);
     const user = GitlabApi.asConnectedUser(credentials);
     if (access !== 'none') {
         await root.addMember(group.id, credentials.e2e_user_id, access);
