@@ -692,7 +692,7 @@ func TestUserTokenHostBinding(t *testing.T) {
 		assert.Contains(t, apiErr.Message, "different GitLab URL")
 	})
 
-	t.Run("rejects legacy token without instance_url when current URL is known", func(t *testing.T) {
+	t.Run("rejects legacy token without instance_url when migration state is locked", func(t *testing.T) {
 		p := &Plugin{
 			configuration: &configuration{
 				EncryptionKey:               testEncryptionKey,
@@ -707,6 +707,7 @@ func TestUserTokenHostBinding(t *testing.T) {
 
 		api := &plugintest.API{}
 		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Once()
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
@@ -716,6 +717,87 @@ func TestUserTokenHostBinding(t *testing.T) {
 		assert.Equal(t, APIErrorIDNotConnected, apiErr.ID)
 		assert.Contains(t, apiErr.Message, "needs to be updated to verify your GitLab URL")
 		assert.NotContains(t, apiErr.Message, "different GitLab URL")
+	})
+
+	t.Run("allows unbound token while backfill is incomplete and triggers background retry", func(t *testing.T) {
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:               testEncryptionKey,
+				UsePreregisteredApplication: true,
+				GitlabURL:                   "https://gitlab.example.com",
+			},
+		}
+		raw, err := json.Marshal(tok)
+		require.NoError(t, err)
+		encrypted, err := encrypt([]byte(testEncryptionKey), string(raw))
+		require.NoError(t, err)
+
+		retryDone := make(chan struct{})
+		api := &plugintest.API{}
+		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		api.On("KVGet", tokenHostBindingMigratedKey).Return(nil, nil).Maybe()
+		api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+		api.On("KVList", 0, 1000).Return(nil, &model.AppError{Message: "still down"}).Once()
+		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(mock.Arguments) {
+			close(retryDone)
+		}).Return().Once()
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		got, apiErr := p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, apiErr)
+		require.NotNil(t, got)
+		assert.Equal(t, "secret-access-token", got.AccessToken)
+		select {
+		case <-retryDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected background backfill retry")
+		}
+		require.Eventually(t, func() bool {
+			return !p.migrationRetryInFlight.Load()
+		}, 2*time.Second, 5*time.Millisecond)
+
+		// Second read during cooldown must not start another KVList scan.
+		got, apiErr = p.getGitlabUserTokenByMattermostID(userID)
+		assert.Nil(t, apiErr)
+		require.NotNil(t, got)
+		api.AssertNumberOfCalls(t, "KVList", 1)
+	})
+
+	t.Run("lazily binds unbound token when backfill completed with no host change", func(t *testing.T) {
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:               testEncryptionKey,
+				UsePreregisteredApplication: true,
+				GitlabURL:                   "https://gitlab.example.com/",
+			},
+		}
+		raw, err := json.Marshal(tok)
+		require.NoError(t, err)
+		encrypted, err := encrypt([]byte(testEncryptionKey), string(raw))
+		require.NoError(t, err)
+
+		var updatedBytes []byte
+		api := &plugintest.API{}
+		api.On("KVGet", userID+GitlabUserTokenKey).Return([]byte(encrypted), nil)
+		api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingMigrated), nil).Once()
+		api.On("KVCompareAndSet", userID+GitlabUserTokenKey, []byte(encrypted), mock.MatchedBy(func(b []byte) bool {
+			updatedBytes = b
+			return true
+		})).Return(true, nil).Once()
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		stored, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab.example.com/")
+		assert.Nil(t, apiErr)
+		require.NotNil(t, stored)
+		assert.Equal(t, "secret-access-token", stored.AccessToken)
+		assert.Equal(t, "https://gitlab.example.com", stored.InstanceURL)
+
+		require.NotEmpty(t, updatedBytes)
+		plain, decErr := decrypt([]byte(testEncryptionKey), string(updatedBytes))
+		require.NoError(t, decErr)
+		assert.Contains(t, plain, `"instance_url":"https://gitlab.example.com"`)
 	})
 
 	t.Run("allows unbound token when current URL is unknown", func(t *testing.T) {
@@ -856,7 +938,7 @@ func TestUninstallInstanceReconcilesConcurrentDefault(t *testing.T) {
 	api.On("KVSetWithOptions", instanceConfigNameListKey, mock.Anything, mock.Anything).Return(true, nil)
 	// Post-removal reconciliation read sees "b" was also concurrently removed, leaving only "c".
 	api.On("KVGet", instanceConfigNameListKey).Return(afterConcurrentDeleteListJSON, nil)
-	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte("1"), nil).Maybe()
+	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Maybe()
 	api.On("SavePluginConfig", mock.MatchedBy(func(m map[string]any) bool {
 		if v, ok := m["defaultinstancename"].(string); ok {
 			savedDefaults = append(savedDefaults, v)
@@ -1128,7 +1210,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 		assert.True(t, sentinelSet)
 
 		plain, err := decrypt([]byte(testEncryptionKey), string(updatedUnbound))
@@ -1143,7 +1225,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		api.AssertNotCalled(t, "KVCompareAndSet", corruptKey, mock.Anything, mock.Anything)
 
 		// Second call hits sentinel fast-path without listing keys again.
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 		api.AssertNumberOfCalls(t, "KVList", 1)
 	})
 
@@ -1174,7 +1256,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 		api.AssertCalled(t, "KVList", 0, 1000)
 		api.AssertCalled(t, "KVList", 1, 1000)
 	})
@@ -1203,7 +1285,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 		api.AssertNumberOfCalls(t, "KVCompareAndSet", 1)
 	})
 
@@ -1223,7 +1305,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		err := p.ensureTokenHostBindingMigrated("")
+		err := p.ensureTokenHostBindingMigrated("", false)
 		require.Error(t, err)
 		api.AssertNotCalled(t, "KVSet", tokenHostBindingMigratedKey, mock.Anything)
 	})
@@ -1247,7 +1329,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		err := p.ensureTokenHostBindingMigrated("")
+		err := p.ensureTokenHostBindingMigrated("", false)
 		require.Error(t, err)
 		api.AssertNotCalled(t, "KVSet", tokenHostBindingMigratedKey, mock.Anything)
 	})
@@ -1265,7 +1347,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 		api.AssertCalled(t, "KVSet", tokenHostBindingMigratedKey, []byte("1"))
 	})
 
@@ -1284,7 +1366,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		err := p.ensureTokenHostBindingMigrated("")
+		err := p.ensureTokenHostBindingMigrated("", false)
 		require.Error(t, err)
 		api.AssertNotCalled(t, "KVSet", tokenHostBindingMigratedKey, mock.Anything)
 	})
@@ -1317,7 +1399,7 @@ func TestEnsureTokenHostBindingMigrated(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		require.NoError(t, p.ensureTokenHostBindingMigrated(""))
+		require.NoError(t, p.ensureTokenHostBindingMigrated("", false))
 
 		// Must be encrypted with current testEncryptionKey so it cannot be stranded when PreviousEncryptionKey is cleared.
 		plain, err := decrypt([]byte(testEncryptionKey), string(updatedBytes))
@@ -1348,18 +1430,18 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-a"}`)
 	require.NoError(t, err)
 	storedBytes := []byte(enc)
-	var currentMapJSON = oldMapJSON
-	var sentinelSet bool
+	currentMapJSON := oldMapJSON
+	var sentinelState string
 
 	api := &plugintest.API{}
 	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
 	api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(func(string) []byte { return currentMapJSON }, nil)
 	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
-		if sentinelSet {
-			return []byte("1")
+		if sentinelState == "" {
+			return nil
 		}
-		return nil
+		return []byte(sentinelState)
 	}, nil)
 	api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
 	api.On("KVGet", tokenKey).Return(func(string) []byte { return storedBytes }, nil)
@@ -1367,8 +1449,8 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 		storedBytes = b
 		return true
 	})).Return(true, nil).Once()
-	api.On("KVSet", tokenHostBindingMigratedKey, []byte("1")).Run(func(mock.Arguments) {
-		sentinelSet = true
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+		sentinelState = tokenHostBindingLocked
 	}).Return(nil).Once()
 	api.On("KVSetWithOptions", instanceConfigMapKey, mock.MatchedBy(func(b []byte) bool {
 		currentMapJSON = b
@@ -1395,7 +1477,7 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 		GitlabOAuthClientSecret: newSecret,
 	})
 	require.NoError(t, err)
-	assert.True(t, sentinelSet)
+	assert.Equal(t, tokenHostBindingLocked, sentinelState)
 
 	// Token must now be bound to A, so it succeeds for A and is rejected for B.
 	tokA, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab-a.example.com")
@@ -1409,6 +1491,55 @@ func TestUpdateInstanceMigratesUnboundTokensBeforeURLChange(t *testing.T) {
 	assert.Contains(t, apiErr.Message, "different GitLab URL")
 }
 
+func TestUpdateInstanceLocksSentinelWhenAlreadyMigrated(t *testing.T) {
+	validID := strings.Repeat("a", 64)
+	validSecret := strings.Repeat("b", 64)
+	newSecret := strings.Repeat("d", 64)
+
+	listJSON, _ := json.Marshal([]string{"prod"})
+	oldMapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"prod": {
+			GitlabURL:               "https://gitlab-a.example.com/",
+			GitlabOAuthClientID:     validID,
+			GitlabOAuthClientSecret: validSecret,
+		},
+	})
+
+	sentinelState := tokenHostBindingMigrated
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
+	api.On("KVGet", instanceConfigMapKey).Return(oldMapJSON, nil)
+	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
+		return []byte(sentinelState)
+	}, nil)
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+		sentinelState = tokenHostBindingLocked
+	}).Return(nil).Once()
+	api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Maybe()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
+	api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil).Maybe()
+	api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	p := &Plugin{
+		configuration: &configuration{
+			EncryptionKey:       testEncryptionKey,
+			DefaultInstanceName: "prod",
+		},
+	}
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+
+	require.NoError(t, p.updateInstance("prod", &InstanceConfiguration{
+		GitlabURL:               "https://gitlab-b.example.com",
+		GitlabOAuthClientID:     validID,
+		GitlabOAuthClientSecret: newSecret,
+	}))
+	assert.Equal(t, tokenHostBindingLocked, sentinelState)
+	api.AssertNotCalled(t, "KVList", mock.Anything, mock.Anything)
+}
+
 func TestInstallInstanceMigratesUnboundLegacyTokensBeforeFirstInstall(t *testing.T) {
 	const userID = "user-legacy"
 	tokenKey := userID + GitlabUserTokenKey
@@ -1416,15 +1547,15 @@ func TestInstallInstanceMigratesUnboundLegacyTokensBeforeFirstInstall(t *testing
 	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-a"}`)
 	require.NoError(t, err)
 	storedBytes := []byte(enc)
-	var sentinelSet bool
+	var sentinelState string
 
 	api := &plugintest.API{}
 	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
 	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
-		if sentinelSet {
-			return []byte("1")
+		if sentinelState == "" {
+			return nil
 		}
-		return nil
+		return []byte(sentinelState)
 	}, nil)
 	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(nil, nil)
@@ -1434,8 +1565,8 @@ func TestInstallInstanceMigratesUnboundLegacyTokensBeforeFirstInstall(t *testing
 		storedBytes = b
 		return true
 	})).Return(true, nil).Once()
-	api.On("KVSet", tokenHostBindingMigratedKey, []byte("1")).Run(func(mock.Arguments) {
-		sentinelSet = true
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+		sentinelState = tokenHostBindingLocked
 	}).Return(nil).Once()
 	api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.Anything).Return(true, nil).Once()
 	api.On("KVSetWithOptions", instanceConfigNameListKey, mock.Anything, mock.Anything).Return(true, nil).Once()
@@ -1463,7 +1594,7 @@ func TestInstallInstanceMigratesUnboundLegacyTokensBeforeFirstInstall(t *testing
 		GitlabOAuthClientID:     strings.Repeat("c", 64),
 		GitlabOAuthClientSecret: strings.Repeat("d", 64),
 	}))
-	assert.True(t, sentinelSet)
+	assert.Equal(t, tokenHostBindingLocked, sentinelState)
 
 	tokA, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab-a.example.com")
 	assert.Nil(t, apiErr)
@@ -1478,7 +1609,7 @@ func TestOnConfigurationChangeMigratesUnboundTokensBeforeLegacyURLChange(t *test
 	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-a"}`)
 	require.NoError(t, err)
 	storedBytes := []byte(enc)
-	var sentinelSet bool
+	var sentinelState string
 
 	newCfg := map[string]any{
 		"gitlaburl":               "https://gitlab-b.example.com",
@@ -1502,10 +1633,10 @@ func TestOnConfigurationChangeMigratesUnboundTokensBeforeLegacyURLChange(t *test
 	api.On("GetConfig").Return(mmConfig).Maybe()
 	api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
 	api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
-		if sentinelSet {
-			return []byte("1")
+		if sentinelState == "" {
+			return nil
 		}
-		return nil
+		return []byte(sentinelState)
 	}, nil)
 	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil).Maybe()
 	api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
@@ -1514,8 +1645,8 @@ func TestOnConfigurationChangeMigratesUnboundTokensBeforeLegacyURLChange(t *test
 		storedBytes = b
 		return true
 	})).Return(true, nil).Once()
-	api.On("KVSet", tokenHostBindingMigratedKey, []byte("1")).Run(func(mock.Arguments) {
-		sentinelSet = true
+	api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+		sentinelState = tokenHostBindingLocked
 	}).Return(nil).Once()
 	api.On("GetBundlePath").Return("..", nil).Maybe()
 	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
@@ -1533,11 +1664,125 @@ func TestOnConfigurationChangeMigratesUnboundTokensBeforeLegacyURLChange(t *test
 	p.client = pluginapi.NewClient(api, p.Driver)
 
 	require.NoError(t, p.OnConfigurationChange())
-	assert.True(t, sentinelSet)
+	assert.Equal(t, tokenHostBindingLocked, sentinelState)
 	assert.Equal(t, "https://gitlab-b.example.com", p.getConfiguration().GitlabURL)
 
 	tokA, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://gitlab-a.example.com")
 	assert.Nil(t, apiErr)
 	require.NotNil(t, tokA)
 	assert.Equal(t, "https://gitlab-a.example.com", tokA.InstanceURL)
+}
+
+func TestRepairDanglingDefaultWithExistingTokens(t *testing.T) {
+	const userID = "user-dangling"
+	tokenKey := userID + GitlabUserTokenKey
+	listJSON, _ := json.Marshal([]string{"good"})
+	mapJSON, _ := json.Marshal(map[string]InstanceConfiguration{
+		"good": {
+			GitlabURL:               "https://good.gitlab.example.com",
+			GitlabOAuthClientID:     strings.Repeat("a", 64),
+			GitlabOAuthClientSecret: strings.Repeat("b", 64),
+		},
+	})
+	enc, err := encrypt([]byte(testEncryptionKey), `{"access_token":"tok-old"}`)
+	require.NoError(t, err)
+	storedBytes := []byte(enc)
+
+	t.Run("setDefaultInstance succeeds and locks unknown-origin tokens", func(t *testing.T) {
+		var sentinelState string
+		var savedDefault string
+
+		api := &plugintest.API{}
+		api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+		api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
+		api.On("KVGet", instanceConfigMapKey).Return(mapJSON, nil)
+		api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
+			if sentinelState == "" {
+				return nil
+			}
+			return []byte(sentinelState)
+		}, nil)
+		api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
+		api.On("KVGet", tokenKey).Return(storedBytes, nil)
+		api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+			sentinelState = tokenHostBindingLocked
+		}).Return(nil).Once()
+		api.On("SavePluginConfig", mock.MatchedBy(func(m map[string]any) bool {
+			savedDefault, _ = m["defaultinstancename"].(string)
+			return true
+		})).Return(nil).Once()
+		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:       testEncryptionKey,
+				DefaultInstanceName: "missing",
+			},
+		}
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		require.NoError(t, p.setDefaultInstance("good"))
+		assert.Equal(t, "good", savedDefault)
+		assert.Equal(t, tokenHostBindingLocked, sentinelState)
+		api.AssertNotCalled(t, "KVCompareAndSet", mock.Anything, mock.Anything, mock.Anything)
+
+		got, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://good.gitlab.example.com")
+		assert.Nil(t, got)
+		require.NotNil(t, apiErr)
+		assert.Contains(t, apiErr.Message, "needs to be updated to verify your GitLab URL")
+	})
+
+	t.Run("OnConfigurationChange succeeds and locks unknown-origin tokens", func(t *testing.T) {
+		var sentinelState string
+		siteURL := "https://mattermost.example.com"
+		mmConfig := &model.Config{}
+		mmConfig.ServiceSettings.SiteURL = &siteURL
+
+		api := &plugintest.API{}
+		api.On("LoadPluginConfiguration", mock.AnythingOfType("*main.configuration")).Run(func(args mock.Arguments) {
+			cfg := args.Get(0).(*configuration)
+			cfg.EncryptionKey = testEncryptionKey
+			cfg.DefaultInstanceName = "good"
+		}).Return(nil)
+		api.On("GetConfig").Return(mmConfig).Maybe()
+		api.On("KVSetWithOptions", "mutex_gitlab-reencrypt-lock", mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Maybe()
+		api.On("KVGet", instanceConfigNameListKey).Return(listJSON, nil)
+		api.On("KVGet", instanceConfigMapKey).Return(mapJSON, nil)
+		api.On("KVGet", tokenHostBindingMigratedKey).Return(func(string) []byte {
+			if sentinelState == "" {
+				return nil
+			}
+			return []byte(sentinelState)
+		}, nil)
+		api.On("KVList", 0, 1000).Return([]string{tokenKey}, nil).Once()
+		api.On("KVGet", tokenKey).Return(storedBytes, nil)
+		api.On("KVSet", tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)).Run(func(mock.Arguments) {
+			sentinelState = tokenHostBindingLocked
+		}).Return(nil).Once()
+		api.On("GetBundlePath").Return("..", nil).Maybe()
+		api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
+		api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+		p := &Plugin{
+			configuration: &configuration{
+				EncryptionKey:       testEncryptionKey,
+				DefaultInstanceName: "missing",
+			},
+		}
+		p.SetAPI(api)
+		p.client = pluginapi.NewClient(api, p.Driver)
+
+		require.NoError(t, p.OnConfigurationChange())
+		assert.Equal(t, "good", p.getConfiguration().DefaultInstanceName)
+		assert.Equal(t, tokenHostBindingLocked, sentinelState)
+		api.AssertNotCalled(t, "KVCompareAndSet", mock.Anything, mock.Anything, mock.Anything)
+
+		got, apiErr := p.getStoredGitlabUserTokenByMattermostID(userID, "https://good.gitlab.example.com")
+		assert.Nil(t, got)
+		require.NotNil(t, apiErr)
+		assert.Contains(t, apiErr.Message, "needs to be updated to verify your GitLab URL")
+	})
 }

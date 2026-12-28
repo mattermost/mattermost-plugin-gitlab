@@ -240,7 +240,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			GitlabOAuthClientSecret: "legacy-client-secret",
 		}, api)
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		baseURL := gitlabClientBaseURL(t, p.gitlabClient)
 		assert.Contains(t, baseURL, "gitlab.instance.com")
@@ -258,7 +258,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 		existingClient := gitlab.New("https://gitlab.instance.com", "", nil)
 		p.gitlabClient = existingClient
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		assert.Same(t, existingClient, p.gitlabClient)
 
@@ -284,7 +284,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 		p := newPlugin(&configuration{DefaultInstanceName: "production"}, api)
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 		resolvedClient := p.gitlabClient
 
 		// A storage failure leaves the effective instance unknown rather than absent, so the
@@ -293,7 +293,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			Return(nil, model.NewAppError("KVGet", "kv.read.error", nil, "boom", http.StatusInternalServerError))
 		api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		p.refreshGitlabClient()
+		require.Error(t, p.refreshGitlabClient())
 
 		assert.Same(t, resolvedClient, p.gitlabClient)
 
@@ -310,7 +310,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			UsePreregisteredApplication: true,
 		}, api)
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		assert.Contains(t, gitlabClientBaseURL(t, p.gitlabClient), "gitlab.com")
 		api.AssertNotCalled(t, "KVGet", instanceConfigNameListKey)
@@ -336,7 +336,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			DefaultInstanceName: "production",
 			EncryptionKey:       testEncryptionKey,
 		}, api)
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		for range 3 {
 			require.NoError(t, p.isConfigured())

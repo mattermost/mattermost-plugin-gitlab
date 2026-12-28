@@ -1135,7 +1135,7 @@ func TestHandleEditInstanceDialog(t *testing.T) {
 		api.On("GetConfig").Return(mmConfig).Maybe()
 		api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil).Maybe()
 		api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil).Maybe()
-		api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte("1"), nil).Maybe()
+		api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Maybe()
 		api.On("GetBundlePath").Return("..", nil).Maybe()
 		api.On("RegisterCommand", mock.AnythingOfType("*model.Command")).Return(nil).Maybe()
 		api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil).Maybe()

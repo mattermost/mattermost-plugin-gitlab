@@ -438,7 +438,7 @@ func (p *Plugin) notifyGroupVisibility(ctx context.Context, userID, group string
 			public = true
 			return nil
 		}
-		gotLevel, accessErr := p.getGitlabClient().GroupAccessLevel(ctx, info, token, group)
+		gotLevel, accessErr := client.GroupAccessLevel(ctx, info, token, group)
 		if accessErr != nil {
 			// Visibility is already known. Losing the membership check drops this
 			// creator instead of treating the whole group as unreadable.

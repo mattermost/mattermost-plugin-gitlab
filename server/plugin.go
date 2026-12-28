@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -35,7 +36,9 @@ import (
 const (
 	GitlabUserInfoKey             = "_userinfo"
 	GitlabUserTokenKey            = "_usertoken"
-	tokenHostBindingMigratedKey   = "Gitlab_Token_Host_Binding_Migrated"
+	tokenHostBindingMigratedKey   = "Gitlab_Token_Host_Binding_Migrated" //#nosec G101 -- False positive
+	tokenHostBindingMigrated      = "1"                                  // backfill complete; host unchanged
+	tokenHostBindingLocked        = "locked"                             // host changed or dangling default repaired
 	GitlabMigrationTokenKey       = "_gitlabtoken"
 	TokenMutexKey                 = "-oauth-token" //#nosec G101 -- False positive
 	ConnectMutexKey               = "-gitlab-connect"
@@ -100,6 +103,8 @@ type Plugin struct {
 	effectiveGeneration     uint64
 	pendingCommandRegister  bool
 	commandRegisterInFlight bool
+	migrationRetryInFlight  atomic.Bool
+	nextMigrationRetryUnix  atomic.Int64
 
 	mcpMu     sync.Mutex
 	mcpServer mcpServer
@@ -160,8 +165,8 @@ func (p *Plugin) OnActivate() error {
 	}
 	p.flowManager = flowManager
 
-	if err := p.ensureTokenHostBindingMigrated(""); err != nil {
-		p.client.Log.Warn("Failed to backfill user token host bindings during activation; will retry before any URL or default change", "error", err.Error())
+	if err := p.ensureTokenHostBindingMigrated("", false); err != nil {
+		p.client.Log.Warn("Failed to backfill user token host bindings during activation; will retry in background and before any URL or default change", "error", err.Error())
 	}
 
 	p.startMCP()
@@ -871,15 +876,45 @@ func (p *Plugin) getStoredGitlabUserTokenByMattermostID(userID string, expectedU
 	}
 
 	normalizedExpected := normalizeInstanceURL(expectedURL)
-	if normalizedExpected != "" && normalizeInstanceURL(stored.InstanceURL) != normalizedExpected {
-		msg := "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect."
-		if normalizeInstanceURL(stored.InstanceURL) == "" {
-			msg = "Your GitLab connection needs to be updated to verify your GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect."
+	normalizedStored := normalizeInstanceURL(stored.InstanceURL)
+	if normalizedExpected != "" && normalizedStored != normalizedExpected {
+		if normalizedStored != "" {
+			return nil, &APIErrorResponse{
+				ID:         APIErrorIDNotConnected,
+				Message:    "Your GitLab connection was created for a different GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
+				StatusCode: http.StatusBadRequest,
+			}
 		}
-		return nil, &APIErrorResponse{
-			ID:         APIErrorIDNotConnected,
-			Message:    msg,
-			StatusCode: http.StatusBadRequest,
+
+		state, stateErr := p.API.KVGet(tokenHostBindingMigratedKey)
+		if stateErr != nil {
+			p.client.Log.Warn("Failed to read token host binding migration state", "user_id", userID, "error", stateErr.Error())
+			return nil, &APIErrorResponse{
+				ID:         "",
+				Message:    "Unable to verify your GitLab URL. Please try again.",
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
+		switch string(state) {
+		case "":
+			// Backfill has not finished yet (e.g. transient error on activation). Keep
+			// existing users connected and retry the backfill in the background.
+			p.retryTokenHostBindingMigrationAsync()
+		case tokenHostBindingMigrated:
+			// Backfill completed and no host change has occurred since, so an unbound
+			// token came from a pre-upgrade node during a rolling deploy. Bind it lazily.
+			if bindErr := p.bindUnboundUserToken(userID+GitlabUserTokenKey, normalizedExpected); bindErr != nil {
+				p.client.Log.Warn("Failed to lazily bind unbound user token", "user_id", userID, "error", bindErr.Error())
+			} else {
+				stored.InstanceURL = normalizedExpected
+			}
+		default:
+			return nil, &APIErrorResponse{
+				ID:         APIErrorIDNotConnected,
+				Message:    "Your GitLab connection needs to be updated to verify your GitLab URL. Please run `/gitlab disconnect` and `/gitlab connect` to reconnect.",
+				StatusCode: http.StatusBadRequest,
+			}
 		}
 	}
 
@@ -1428,7 +1463,11 @@ func (p *Plugin) refreshToken(userInfo *gitlab.UserInfo, stored *storedUserToken
 	if newToken.AccessToken != token.AccessToken {
 		p.client.Log.Debug("Gitlab token refreshed.", "UserID", userInfo.UserID)
 
-		if err := p.storeGitlabUserToken(userInfo.UserID, newToken, stored.InstanceURL); err != nil {
+		instanceURL := stored.InstanceURL
+		if instanceURL == "" && snapshot != nil {
+			instanceURL = snapshot.instanceURL
+		}
+		if err := p.storeGitlabUserToken(userInfo.UserID, newToken, instanceURL); err != nil {
 			return nil, errors.Wrap(err, "unable to store user info with refreshed token")
 		}
 
@@ -1671,7 +1710,7 @@ func (p *Plugin) getOrRefreshTokenForSnapshot(info *gitlab.UserInfo, snapshot *e
 		}
 	}
 
-	if time.Until(stored.Token.Expiry) > tokenExpiryBuffer {
+	if time.Until(stored.Expiry) > tokenExpiryBuffer {
 		return stored.Token, nil
 	}
 
@@ -1688,7 +1727,7 @@ func (p *Plugin) getOrRefreshTokenForSnapshot(info *gitlab.UserInfo, snapshot *e
 		return nil, apiErr
 	}
 
-	if time.Until(lockedStored.Token.Expiry) > tokenExpiryBuffer {
+	if time.Until(lockedStored.Expiry) > tokenExpiryBuffer {
 		return lockedStored.Token, nil
 	}
 
@@ -1698,18 +1737,6 @@ func (p *Plugin) getOrRefreshTokenForSnapshot(info *gitlab.UserInfo, snapshot *e
 	}
 
 	return newToken, nil
-}
-
-// getOrRefreshToken returns a valid token for the user, refreshing it when it
-// is close to expiry. notifyOnRevoke controls whether the user is DM'd if the
-// token turns out to be revoked; pass false on automated paths (e.g. MCP) that
-// may retry and would otherwise notify repeatedly.
-func (p *Plugin) getOrRefreshToken(info *gitlab.UserInfo, notifyOnRevoke bool) (*oauth2.Token, error) {
-	snapshot, err := p.getEffectiveSnapshot(p.getConfiguration())
-	if err != nil {
-		return nil, err
-	}
-	return p.getOrRefreshTokenForSnapshot(info, snapshot, notifyOnRevoke)
 }
 
 func (p *Plugin) useGitlabClientSnapshot(snapshot *effectiveSnapshot, info *gitlab.UserInfo, toRun func(info *gitlab.UserInfo, client gitlab.Gitlab, token *oauth2.Token) error) error {
@@ -1746,17 +1773,60 @@ func (p *Plugin) logWarnings(warnings []string) {
 	}
 }
 
+const migrationRetryCooldown = time.Minute
+
+func (p *Plugin) retryTokenHostBindingMigrationAsync() {
+	if time.Now().Unix() < p.nextMigrationRetryUnix.Load() {
+		return
+	}
+	if !p.migrationRetryInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	p.nextMigrationRetryUnix.Store(time.Now().Add(migrationRetryCooldown).Unix())
+	go func() {
+		defer p.migrationRetryInFlight.Store(false)
+		if err := p.ensureTokenHostBindingMigrated("", false); err != nil {
+			p.client.Log.Warn("Background retry of token host binding backfill failed", "error", err.Error())
+		}
+	}()
+}
+
 // ensureTokenHostBindingMigrated performs a one-time backfill that binds existing
 // tokens lacking instance_url to the current effective GitLab URL (or overrideURL
-// when provided prior to a URL edit). It must complete without transient KV errors
-// before writing the sentinel key.
-func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
+// when provided prior to a URL edit).
+//
+// The sentinel stores one of two values:
+//   - "1" (tokenHostBindingMigrated): backfill finished and no host change has
+//     occurred since, so unbound tokens written by pre-upgrade nodes during a
+//     rolling deploy can be lazily bound on read.
+//   - "locked" (tokenHostBindingLocked): a host change or dangling-default repair
+//     has occurred, so any remaining unbound tokens must reconnect.
+//
+// When lockForHostChange is true and the current host cannot be resolved because
+// of ErrNotConfigured (e.g. repairing a dangling DefaultInstanceName), it writes
+// "locked" and returns nil so the admin operation is not blocked.
+func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string, lockForHostChange bool) error {
+	targetState := tokenHostBindingMigrated
+	if lockForHostChange {
+		targetState = tokenHostBindingLocked
+	}
+
+	handleExisting := func(data []byte) error {
+		if !lockForHostChange || string(data) == tokenHostBindingLocked {
+			return nil
+		}
+		if setErr := p.API.KVSet(tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)); setErr != nil {
+			return fmt.Errorf("failed to lock token host binding migration state: %w", setErr)
+		}
+		return nil
+	}
+
 	data, appErr := p.API.KVGet(tokenHostBindingMigratedKey)
 	if appErr != nil {
 		return fmt.Errorf("failed to check token host binding migration state: %w", appErr)
 	}
 	if data != nil {
-		return nil
+		return handleExisting(data)
 	}
 
 	mutex, err := cluster.NewMutex(p.API, "gitlab-reencrypt-lock")
@@ -1771,7 +1841,7 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 		return fmt.Errorf("failed to re-check token host binding migration state: %w", appErr)
 	}
 	if data != nil {
-		return nil
+		return handleExisting(data)
 	}
 
 	const keysPerPage = 1000
@@ -1793,13 +1863,15 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 
 	if len(allKeys) > 0 {
 		targetURL := normalizeInstanceURL(overrideURL)
+		var resErr error
 		if targetURL == "" {
 			config := p.getConfiguration()
 			if config.UsePreregisteredApplication {
 				targetURL = normalizeInstanceURL(config.GitlabURL)
 			} else {
-				effective, resErr := p.resolveEffectiveConfig(config)
-				if resErr != nil {
+				var effective *effectiveConfig
+				effective, resErr = p.resolveEffectiveConfig(config)
+				if resErr != nil && (!lockForHostChange || !errors.Is(resErr, ErrNotConfigured)) {
 					return fmt.Errorf("failed to resolve current GitLab instance URL for token host binding migration: %w", resErr)
 				}
 				if effective != nil {
@@ -1808,6 +1880,17 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 			}
 		}
 		if targetURL == "" {
+			if lockForHostChange {
+				if resErr != nil {
+					p.client.Log.Warn("Could not resolve current GitLab URL while changing default instance; leaving existing unbound tokens to reconnect", "error", resErr.Error())
+				} else {
+					p.client.Log.Warn("Current GitLab URL is empty while changing default instance; leaving existing unbound tokens to reconnect")
+				}
+				if setErr := p.API.KVSet(tokenHostBindingMigratedKey, []byte(tokenHostBindingLocked)); setErr != nil {
+					return fmt.Errorf("failed to lock token host binding migration state: %w", setErr)
+				}
+				return nil
+			}
 			return errors.New("cannot backfill token host bindings without a configured GitLab URL")
 		}
 
@@ -1822,7 +1905,7 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 		}
 	}
 
-	if setErr := p.API.KVSet(tokenHostBindingMigratedKey, []byte("1")); setErr != nil {
+	if setErr := p.API.KVSet(tokenHostBindingMigratedKey, []byte(targetState)); setErr != nil {
 		return fmt.Errorf("failed to mark token host binding migration complete: %w", setErr)
 	}
 
@@ -1830,14 +1913,14 @@ func (p *Plugin) ensureTokenHostBindingMigrated(overrideURL string) error {
 }
 
 // bindUnboundUserToken sets instance_url on a single stored user token if it is
-// currently unset, preserving all existing JSON fields. It runs under
-// gitlab-reencrypt-lock and re-encrypts with the current EncryptionKey so it
-// cannot strand tokens on PreviousEncryptionKey during key rotation.
+// currently unset, preserving all existing JSON fields. It re-encrypts with the
+// current EncryptionKey so it cannot strand tokens on PreviousEncryptionKey
+// during key rotation.
 func (p *Plugin) bindUnboundUserToken(kvKey, normalizedURL string) error {
 	const maxRetries = 5
 	userID := strings.TrimSuffix(kvKey, GitlabUserTokenKey)
 
-	for attempt := 0; attempt < maxRetries; attempt++ {
+	for range maxRetries {
 		tokenBytes, appErr := p.API.KVGet(kvKey)
 		if appErr != nil {
 			return fmt.Errorf("failed to read token for user %s: %w", userID, appErr)

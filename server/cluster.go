@@ -59,7 +59,9 @@ func (p *Plugin) HandleClusterEvent(ev model.PluginClusterEvent) {
 
 		p.oauthBroker.publishOAuthComplete(event.UserID, event.Err, true)
 	case instanceChangedEventID:
-		p.refreshLocalEffectiveInstance()
+		if err := p.refreshLocalEffectiveInstance(); err != nil {
+			p.client.Log.Warn("Failed to refresh effective instance after cluster event", "error", err.Error())
+		}
 	default:
 		p.client.Log.Warn("unknown cluster event", "id", ev.Id)
 	}

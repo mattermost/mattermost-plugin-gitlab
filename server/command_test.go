@@ -1119,7 +1119,7 @@ func setupInstanceCommandTest(t *testing.T, instanceList []string, instanceConfi
 	api := &plugintest.API{}
 	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
-	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte("1"), nil).Maybe()
+	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Maybe()
 	api.On("KVSetWithOptions", mock.AnythingOfType("string"), mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
 	api.On("SavePluginConfig", mock.Anything).Return(nil)
 	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -1508,7 +1508,7 @@ func TestRefreshEffectiveInstanceReRegistersCommand(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		p.refreshLocalEffectiveInstance()
+		require.NoError(t, p.refreshLocalEffectiveInstance())
 
 		require.NotNil(t, registered)
 

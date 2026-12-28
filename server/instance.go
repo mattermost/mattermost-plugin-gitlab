@@ -84,8 +84,8 @@ func (p *Plugin) installInstance(instanceName string, config *InstanceConfigurat
 
 	setAsDefaultInstance := instanceConfigMap == nil
 	if setAsDefaultInstance {
-		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
-			return fmt.Errorf("failed to migrate existing user tokens before installing the first instance: %w", err)
+		if migErr := p.ensureTokenHostBindingMigrated("", true); migErr != nil {
+			return fmt.Errorf("failed to migrate existing user tokens before installing the first instance: %w", migErr)
 		}
 	}
 
@@ -172,8 +172,8 @@ func (p *Plugin) getInstance(instanceName string) (*InstanceConfiguration, error
 
 func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, newDefault string, err error) {
 	var instanceNameList []string
-	if err := p.client.KV.Get(instanceConfigNameListKey, &instanceNameList); err != nil {
-		p.client.Log.Error("Failed to load instance name list while uninstalling instance", "error", err)
+	if getErr := p.client.KV.Get(instanceConfigNameListKey, &instanceNameList); getErr != nil {
+		p.client.Log.Error("Failed to load instance name list while uninstalling instance", "error", getErr)
 		return false, "", fmt.Errorf("failed to load instance name list")
 	}
 
@@ -186,15 +186,15 @@ func (p *Plugin) uninstallInstance(instanceName string) (defaultChanged bool, ne
 	// Update DefaultInstanceName before mutating KV so a SavePluginConfig failure leaves the
 	// instance intact and allows the admin to retry uninstall cleanly.
 	if p.getConfiguration().DefaultInstanceName == instanceName {
-		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
-			return false, "", fmt.Errorf("failed to migrate existing user tokens before changing default instance: %w", err)
+		if migErr := p.ensureTokenHostBindingMigrated("", true); migErr != nil {
+			return false, "", fmt.Errorf("failed to migrate existing user tokens before changing default instance: %w", migErr)
 		}
 		defaultChanged = true
 		if len(remaining) > 0 {
 			newDefault = remaining[0]
 		}
-		if err := p.saveDefaultInstanceName(newDefault); err != nil {
-			return false, "", fmt.Errorf("failed to update default instance: %w", err)
+		if saveErr := p.saveDefaultInstanceName(newDefault); saveErr != nil {
+			return false, "", fmt.Errorf("failed to update default instance: %w", saveErr)
 		}
 	}
 
@@ -293,7 +293,10 @@ func (p *Plugin) updateInstance(instanceName string, config *InstanceConfigurati
 			if config.GitlabOAuthClientSecret == "" {
 				return ErrOAuthSecretRequiredForURLChange
 			}
-			if err := p.ensureTokenHostBindingMigrated(existing.GitlabURL); err != nil {
+			if validateErr := config.Validate(); validateErr != nil {
+				return fmt.Errorf("invalid instance configuration: %w", validateErr)
+			}
+			if err := p.ensureTokenHostBindingMigrated(existing.GitlabURL, true); err != nil {
 				return fmt.Errorf("failed to migrate existing user tokens before updating GitLab URL: %w", err)
 			}
 		}
@@ -349,7 +352,7 @@ func (p *Plugin) setDefaultInstance(instanceName string) error {
 	}
 
 	if p.getConfiguration().DefaultInstanceName != instanceName {
-		if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+		if err := p.ensureTokenHostBindingMigrated("", true); err != nil {
 			return fmt.Errorf("failed to migrate existing user tokens before changing default instance: %w", err)
 		}
 	}

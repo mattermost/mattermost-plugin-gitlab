@@ -214,11 +214,11 @@ func (p *Plugin) OnConfigurationChange() error {
 
 	if hadConfig && p.API != nil {
 		if previousDefaultInstanceName != configuration.DefaultInstanceName {
-			if err := p.ensureTokenHostBindingMigrated(""); err != nil {
+			if err := p.ensureTokenHostBindingMigrated("", true); err != nil {
 				return errors.Wrap(err, "failed to migrate existing user tokens before changing default instance")
 			}
 		} else if previousDefaultInstanceName == "" && previousGitlabURL != "" && previousGitlabURL != newGitlabURL {
-			if err := p.ensureTokenHostBindingMigrated(previousGitlabURL); err != nil {
+			if err := p.ensureTokenHostBindingMigrated(previousGitlabURL, true); err != nil {
 				return errors.Wrap(err, "failed to migrate existing user tokens before changing GitLab URL")
 			}
 		}
@@ -243,7 +243,9 @@ func (p *Plugin) OnConfigurationChange() error {
 
 	// Resolve the effective instance before registering the command, since the autocomplete
 	// data depends on whether a GitLab instance is configured.
-	p.refreshGitlabClient()
+	if err := p.refreshGitlabClient(); err != nil {
+		p.client.Log.Warn("Failed to refresh effective instance during configuration change", "error", err.Error())
+	}
 
 	return p.registerCommand()
 }

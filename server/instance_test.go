@@ -56,7 +56,7 @@ func setupInstallInstanceTest(t *testing.T) (*Plugin, *laggingKV, *model.AppErro
 	api.On("GetBundlePath").Return("..", nil)
 	api.On("RegisterCommand", mock.Anything).Return(nil)
 	api.On("PublishPluginClusterEvent", mock.Anything, mock.Anything).Return(nil)
-	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte("1"), nil).Maybe()
+	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Maybe()
 	api.On("KVGet", mock.Anything).Return(func(key string) ([]byte, *model.AppError) {
 		return kv.replica[key], nil
 	})
