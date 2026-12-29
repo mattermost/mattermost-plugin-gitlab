@@ -461,7 +461,7 @@ func (p *Plugin) handleDisconnect(ctx context.Context, args *model.CommandArgs, 
 		p.client.Log.Warn("Could not disconnect GitLab account", "user_id", args.UserId, "err", err.Error())
 		return p.getCommandResponse(args, "Could not finish disconnecting your GitLab account. Retry /gitlab disconnect.", true), nil
 	}
-	return p.getCommandResponse(args, "Disconnected your GitLab account.", true), nil
+	return p.getCommandResponse(args, "Your GitLab account is disconnected. Use `/gitlab connect` to connect.", true), nil
 }
 
 func (p *Plugin) handleTodo(ctx context.Context, args *model.CommandArgs, parameters []string, info *gitlab.UserInfo) (*model.CommandResponse, *model.AppError) {

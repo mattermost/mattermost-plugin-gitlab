@@ -251,10 +251,12 @@ func (p *Plugin) disconnectDeactivatedUser(ctx context.Context, userID string) e
 
 	// Recheck under the connect lock so a delayed retry cannot remove a new connection.
 	user, err := p.client.User.Get(userID)
-	if err != nil {
+	if err != nil && !errors.Is(err, pluginapi.ErrNotFound) {
 		return err
 	}
-	if user == nil || user.DeleteAt == 0 {
+	// A permanently deleted user cannot reconnect. Remove their stored credentials
+	// just as for a deactivated user, while leaving transient read failures retryable.
+	if err == nil && (user == nil || user.DeleteAt == 0) {
 		return nil
 	}
 	return p.disconnectGitlabAccountLocked(userID)
@@ -737,6 +739,7 @@ func (p *Plugin) getGitlabUserTokenByMattermostID(userID string) (*oauth2.Token,
 			return &token, nil
 		}
 	}
+	p.client.Log.Warn("Unable to decrypt GitLab access token", "user_id", userID)
 	return nil, &APIErrorResponse{ID: APIErrorIDDecryptionFailed, Message: "Unable to decrypt access token.", StatusCode: http.StatusInternalServerError}
 }
 
