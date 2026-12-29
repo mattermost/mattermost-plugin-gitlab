@@ -861,6 +861,8 @@ func TestEffectiveConfigRecoveryAfterRefreshFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://new.gitlab.example.com", eff.GitlabURL)
 	assert.False(t, p.effectiveDirty)
+	assert.Empty(t, p.getPermalinkReplacements("https://old.gitlab.example.com/group/repo/-/blob/main/file.go#L1"))
+	assert.Len(t, p.getPermalinkReplacements("https://new.gitlab.example.com/group/repo/-/blob/main/file.go#L1"), 1)
 }
 
 func TestEffectiveConfigStaleRetryDoesNotOverwriteNewerResolution(t *testing.T) {

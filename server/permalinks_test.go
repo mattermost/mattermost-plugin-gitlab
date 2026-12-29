@@ -4,13 +4,16 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -19,6 +22,7 @@ import (
 
 func TestGetReplacements(t *testing.T) {
 	p := NewPlugin()
+	p.permalinkRegex = newPermalinkRegex("https://gitlab.com")
 
 	tcs := []struct {
 		name            string
@@ -376,6 +380,7 @@ func TestMakeReplacementsNamespaceGate(t *testing.T) {
 			EnableCodePreview: "privateAndPublic",
 			GitlabGroup:       group,
 		}
+		p.permalinkRegex = newPermalinkRegex("https://gitlab.com")
 		mockPluginAPI := &plugintest.API{}
 		mockPluginAPI.On("LogDebug", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 		mockPluginAPI.On("LogWarn", mock.Anything, mock.Anything).Maybe()
@@ -411,6 +416,126 @@ func TestMakeReplacementsNamespaceGate(t *testing.T) {
 		assert.NotEqual(t, input, out, "with no group configured previews must still work")
 		assert.Contains(t, out, "TokenLocation")
 	})
+}
+
+func TestPermalinkRegexHost(t *testing.T) {
+	const blob = "/group/subgroup/repo/-/blob/main/dir/file.go#L10"
+
+	tcs := []struct {
+		name      string
+		gitlabURL string
+		link      string
+		matches   bool
+	}{
+		{"gitlab.com", "https://gitlab.com", "https://gitlab.com" + blob, true},
+		{"gitlab.com with www", "https://gitlab.com", "https://www.gitlab.com" + blob, true},
+		{"empty URL defaults to gitlab.com", "", "https://gitlab.com" + blob, true},
+		{"custom host", "https://gitlab.example.com", "https://gitlab.example.com" + blob, true},
+		{"custom host with trailing slash", "https://gitlab.example.com/", "https://gitlab.example.com" + blob, true},
+		{"custom host is case insensitive", "https://GitLab.Example.com", "https://gitlab.example.COM" + blob, true},
+		{"custom host with port", "http://gitlab.test:8929", "http://gitlab.test:8929" + blob, true},
+		{"relative URL", "https://example.com/gitlab", "https://example.com/gitlab" + blob, true},
+		{"gitlab.com link on a custom host", "https://gitlab.example.com", "https://gitlab.com" + blob, false},
+		{"custom host link on gitlab.com", "https://gitlab.com", "https://gitlab.example.com" + blob, false},
+		{"dots in the host are literal", "https://gitlab.example.com", "https://gitlabxexample.com" + blob, false},
+		{"host is not matched as a prefix", "https://gitlab.example.com", "https://gitlab.example.com.evil.com" + blob, false},
+		{"different port", "http://gitlab.test:8929", "http://gitlab.test:8930" + blob, false},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPlugin()
+			p.permalinkRegex = newPermalinkRegex(tc.gitlabURL)
+
+			replacements := p.getPermalinkReplacements("see " + tc.link + " please")
+			if !tc.matches {
+				require.Empty(t, replacements)
+				return
+			}
+
+			require.Len(t, replacements, 1)
+			assert.Equal(t, tc.link, replacements[0].word)
+			assert.Equal(t, "group/subgroup", replacements[0].permalinkData.user)
+			assert.Equal(t, "repo", replacements[0].permalinkData.repo)
+			assert.Equal(t, "main", replacements[0].permalinkData.commit)
+			assert.Equal(t, "dir/file.go", replacements[0].permalinkData.path)
+			assert.Equal(t, "L10", replacements[0].permalinkData.line)
+		})
+	}
+
+	t.Run("invalid URL matches nothing", func(t *testing.T) {
+		p := NewPlugin()
+		p.permalinkRegex = newPermalinkRegex("gitlab.example.com")
+		require.Empty(t, p.getPermalinkReplacements("https://gitlab.example.com"+blob))
+	})
+}
+
+func TestPermalinkRegexFollowsEffectiveInstance(t *testing.T) {
+	const (
+		first  = "https://gitlab.first.com/group/repo/-/blob/main/file.go#L1"
+		second = "https://gitlab.second.com/group/repo/-/blob/main/file.go#L1"
+	)
+
+	newConfig := func(gitlabURL string) *configuration {
+		return &configuration{
+			GitlabURL:               gitlabURL,
+			GitlabOAuthClientID:     "client-id",
+			GitlabOAuthClientSecret: "client-secret",
+		}
+	}
+
+	api := &plugintest.API{}
+	api.On("KVGet", instanceConfigNameListKey).Return(nil, nil)
+	api.On("LogDebug", mock.Anything, mock.Anything, mock.Anything).Maybe()
+
+	p := NewPlugin()
+	p.SetAPI(api)
+	p.client = pluginapi.NewClient(api, p.Driver)
+	require.Empty(t, p.getPermalinkReplacements(first), "nothing matches before an instance is resolved")
+
+	p.setConfiguration(newConfig("https://gitlab.first.com"), nil)
+	require.NoError(t, p.refreshGitlabClient())
+	require.Len(t, p.getPermalinkReplacements(first), 1)
+	require.Empty(t, p.getPermalinkReplacements(second))
+
+	p.setConfiguration(newConfig("https://gitlab.second.com"), nil)
+	require.NoError(t, p.refreshGitlabClient())
+	require.Empty(t, p.getPermalinkReplacements(first))
+	require.Len(t, p.getPermalinkReplacements(second), 1)
+}
+
+func TestPublicOnlyPreviewVisibility(t *testing.T) {
+	const input = "https://gitlab.example.com/group/repo/-/blob/main/file.go#L1"
+
+	for visibility, expanded := range map[gitlab.VisibilityValue]bool{
+		gitlab.PublicVisibility:   true,
+		gitlab.InternalVisibility: false,
+		gitlab.PrivateVisibility:  false,
+	} {
+		t.Run(string(visibility), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/repository/files/") {
+					_, _ = fmt.Fprintf(w, `{"content": %q}`, base64.StdEncoding.EncodeToString([]byte("package main\n")))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"visibility": %q}`, visibility)
+			}))
+			defer server.Close()
+			client, err := gitlab.NewOAuthClient("", gitlab.WithBaseURL(server.URL))
+			require.NoError(t, err)
+
+			p := NewPlugin()
+			p.configuration = &configuration{EnableCodePreview: "public"}
+			p.permalinkRegex = newPermalinkRegex("https://gitlab.example.com")
+
+			out := p.makeReplacements(input, p.getPermalinkReplacements(input), client)
+			if expanded {
+				assert.Contains(t, out, "package main")
+			} else {
+				assert.Equal(t, input, out)
+			}
+		})
+	}
 }
 
 const (
