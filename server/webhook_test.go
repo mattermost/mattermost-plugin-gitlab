@@ -1494,3 +1494,23 @@ func TestHandleWebhookPrivateRepoDisabledHonorsVisibilityLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateHookEnforcesGroupLock(t *testing.T) {
+	p := &Plugin{configuration: &configuration{GitlabGroup: "allowed"}}
+
+	_, err := p.createHook(context.Background(), nil, &gitlab.UserInfo{}, "other", "project", allEventsWebhookOptions("https://mm.example.com/plugins/gitlab", "secret"))
+	require.ErrorIs(t, err, ErrNamespaceNotAllowed)
+
+	_, err = p.createHook(context.Background(), nil, &gitlab.UserInfo{}, "other", "", allEventsWebhookOptions("https://mm.example.com/plugins/gitlab", "secret"))
+	require.ErrorIs(t, err, ErrNamespaceNotAllowed)
+}
+
+func TestAllEventsWebhookOptions(t *testing.T) {
+	opts := allEventsWebhookOptions("https://mm.example.com/plugins/gitlab", "secret")
+	assert.Equal(t, "https://mm.example.com/plugins/gitlab/webhook", opts.URL)
+	assert.Equal(t, "secret", opts.Token)
+	assert.True(t, opts.EnableSSLVerification)
+	assert.True(t, opts.PushEvents && opts.IssuesEvents && opts.ConfidentialIssuesEvents && opts.MergeRequestsEvents &&
+		opts.TagPushEvents && opts.NoteEvents && opts.ConfidentialNoteEvents && opts.JobEvents && opts.PipelineEvents &&
+		opts.WikiPageEvents && opts.DeploymentEvents && opts.ReleaseEvents)
+}

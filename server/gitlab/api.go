@@ -434,7 +434,8 @@ func (g *gitlab) GetReviews(ctx context.Context, user *UserInfo, client *internG
 			State:             &opened,
 			Scope:             &scope,
 			WithLabelsDetails: &getLabelDetails,
-			ListOptions:       internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:              1,
+			PerPage:           perPage,
 		}
 		for {
 			current, resp, err := client.MergeRequests.ListMergeRequests(opt)
@@ -453,7 +454,8 @@ func (g *gitlab) GetReviews(ctx context.Context, user *UserInfo, client *internG
 			State:             &opened,
 			Scope:             &scope,
 			WithLabelsDetails: &getLabelDetails,
-			ListOptions:       internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:              1,
+			PerPage:           perPage,
 		}
 		for {
 			current, resp, err := client.MergeRequests.ListGroupMergeRequests(g.gitlabGroup, opt)
@@ -482,7 +484,8 @@ func (g *gitlab) GetYourAssignedPrs(ctx context.Context, user *UserInfo, client 
 			State:             &opened,
 			Scope:             &scope,
 			WithLabelsDetails: &getLabelDetails,
-			ListOptions:       internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:              1,
+			PerPage:           perPage,
 		}
 		for {
 			current, resp, err := client.MergeRequests.ListMergeRequests(opt)
@@ -501,7 +504,8 @@ func (g *gitlab) GetYourAssignedPrs(ctx context.Context, user *UserInfo, client 
 			State:             &opened,
 			Scope:             &scope,
 			WithLabelsDetails: &getLabelDetails,
-			ListOptions:       internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:              1,
+			PerPage:           perPage,
 		}
 		for {
 			current, resp, err := client.MergeRequests.ListGroupMergeRequests(g.gitlabGroup, opt)
@@ -633,7 +637,8 @@ func (g *gitlab) GetYourAssignedIssues(ctx context.Context, user *UserInfo, clie
 			State:            &opened,
 			Scope:            &scope,
 			WithLabelDetails: &getLabelDetails,
-			ListOptions:      internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:             1,
+			PerPage:          perPage,
 		}
 		for {
 			current, resp, err := client.Issues.ListIssues(opt)
@@ -652,7 +657,8 @@ func (g *gitlab) GetYourAssignedIssues(ctx context.Context, user *UserInfo, clie
 			State:            &opened,
 			Scope:            &scope,
 			WithLabelDetails: &getLabelDetails,
-			ListOptions:      internGitlab.ListOptions{Page: 1, PerPage: perPage},
+			Page:             1,
+			PerPage:          perPage,
 		}
 		for {
 			current, resp, err := client.Issues.ListGroupIssues(g.gitlabGroup, opt)
@@ -673,7 +679,8 @@ func (g *gitlab) GetToDoList(ctx context.Context, user *UserInfo, client *intern
 	var todos []*internGitlab.Todo
 
 	opt := &internGitlab.ListTodosOptions{
-		ListOptions: internGitlab.ListOptions{Page: 1, PerPage: perPage},
+		Page:    1,
+		PerPage: perPage,
 	}
 	for {
 		current, resp, err := client.Todos.ListTodos(opt)
@@ -746,10 +753,8 @@ func (g *gitlab) GetYourProjects(ctx context.Context, user *UserInfo, token *oau
 			Membership:        new(true),
 			WithIssuesEnabled: new(true),
 			MinAccessLevel:    model.NewPointer(guestLevel),
-			ListOptions: internGitlab.ListOptions{
-				Page:    1,
-				PerPage: perPage,
-			},
+			Page:              1,
+			PerPage:           perPage,
 		}
 
 		listFn := func(page, perPage int) ([]*internGitlab.Project, *internGitlab.Response, error) {
@@ -764,10 +769,8 @@ func (g *gitlab) GetYourProjects(ctx context.Context, user *UserInfo, token *oau
 	opts := &internGitlab.ListGroupProjectsOptions{
 		WithIssuesEnabled: new(true),
 		MinAccessLevel:    model.NewPointer(guestLevel),
-		ListOptions: internGitlab.ListOptions{
-			Page:    1,
-			PerPage: perPage,
-		},
+		Page:              1,
+		PerPage:           perPage,
 	}
 
 	listFn := func(page, perPage int) ([]*internGitlab.Project, *internGitlab.Response, error) {
@@ -793,10 +796,8 @@ func (g *gitlab) GetLabels(ctx context.Context, user *UserInfo, projectID string
 	}
 
 	opts := &internGitlab.ListLabelsOptions{
-		ListOptions: internGitlab.ListOptions{
-			Page:    1,
-			PerPage: 100,
-		},
+		Page:    1,
+		PerPage: 100,
 	}
 
 	var labels []*internGitlab.Label
@@ -831,10 +832,8 @@ func (g *gitlab) GetGroupLabels(ctx context.Context, user *UserInfo, groupID str
 	onlyGroupLabels := false
 	includeDescendants := true
 	opts := &internGitlab.ListGroupLabelsOptions{
-		ListOptions: internGitlab.ListOptions{
-			Page:    1,
-			PerPage: 100,
-		},
+		Page:                     1,
+		PerPage:                  100,
 		OnlyGroupLabels:          &onlyGroupLabels,
 		IncludeDescendantGrouops: &includeDescendants,
 	}
@@ -861,10 +860,8 @@ func (g *gitlab) GetGroupLabels(ctx context.Context, user *UserInfo, groupID str
 // listAllProjectMilestones paginates the project's milestones together with those of all its ancestor groups.
 func listAllProjectMilestones(ctx context.Context, client *internGitlab.Client, projectID string) ([]*internGitlab.Milestone, error) {
 	popts := &internGitlab.ListMilestonesOptions{
-		ListOptions: internGitlab.ListOptions{
-			Page:    1,
-			PerPage: 100,
-		},
+		Page:                    1,
+		PerPage:                 100,
 		IncludeParentMilestones: new(true),
 	}
 

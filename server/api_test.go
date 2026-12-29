@@ -263,8 +263,8 @@ const (
 func fakeGitLabServer(t *testing.T, projectPathWithNamespace string) *httptest.Server {
 	t.Helper()
 	repoPath := "repo"
-	if idx := strings.LastIndex(projectPathWithNamespace, "/"); idx >= 0 {
-		repoPath = projectPathWithNamespace[idx+1:]
+	if _, after, ok := strings.CutLast(projectPathWithNamespace, "/"); ok {
+		repoPath = after
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/v4/projects/") {

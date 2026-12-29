@@ -41,6 +41,7 @@ func (p *Plugin) Subscribe(info *gitlab.UserInfo, namespace, project, channelID,
 		return nil, err
 	}
 
+	p.emitSubscriptionEvent(eventSubscriptionCreated, info.UserID, channelID, fullPath, features)
 	return subs, nil
 }
 

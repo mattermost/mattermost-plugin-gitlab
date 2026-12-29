@@ -379,3 +379,32 @@ func TestGetEffectiveConfigAdoptsLiveResolution(t *testing.T) {
 	require.NoError(t, p.isConfigured())
 	api.AssertNumberOfCalls(t, "KVGet", 2)
 }
+
+func TestTrustedEventBusPlugins(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{name: "empty", value: "", want: []string{}},
+		{name: "single", value: "com.mattermost.weave", want: []string{"com.mattermost.weave"}},
+		{name: "commas and whitespace", value: " com.mattermost.weave,\n playbooks  com.example.other ,", want: []string{"com.mattermost.weave", "playbooks", "com.example.other"}},
+		{name: "invalid IDs dropped", value: "com.mattermost.weave, bad!id, x, ../etc", want: []string{"com.mattermost.weave"}},
+		{name: "duplicates removed", value: "com.mattermost.weave,com.mattermost.weave", want: []string{"com.mattermost.weave"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &configuration{EventBusTrustedPlugins: tc.value}
+			assert.Equal(t, tc.want, c.TrustedEventBusPlugins())
+		})
+	}
+
+	c := &configuration{EventBusTrustedPlugins: "com.mattermost.weave"}
+	assert.True(t, c.IsTrustedEventBusPlugin("com.mattermost.weave"))
+	assert.False(t, c.IsTrustedEventBusPlugin("com.example.other"))
+}
+
+func TestEventBusServiceUsername(t *testing.T) {
+	assert.Equal(t, "", (&configuration{}).EventBusServiceUsername())
+	assert.Equal(t, "svc", (&configuration{EventBusServiceAccount: "  @svc "}).EventBusServiceUsername())
+	assert.Equal(t, "svc", (&configuration{EventBusServiceAccount: "svc"}).EventBusServiceUsername())
+}

@@ -35,6 +35,7 @@ const (
 	// confidential issues.
 	eventTypeConfidentialIssue = "confidential_issue"
 
-	PrivateVisibilityLevel = 0
-	PublicVisibilityLevel  = 20
+	PrivateVisibilityLevel  = 0
+	InternalVisibilityLevel = 10
+	PublicVisibilityLevel   = 20
 )
