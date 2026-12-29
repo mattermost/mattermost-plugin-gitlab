@@ -80,7 +80,7 @@ func decrypt(key []byte, text string) (string, error) {
 		return "", err
 	}
 
-	if (len(decodedMsg) % aes.BlockSize) != 0 {
+	if len(decodedMsg) == 0 || len(decodedMsg)%aes.BlockSize != 0 {
 		return "", errors.New("blocksize must be multiple of decoded message length")
 	}
 

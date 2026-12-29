@@ -35,7 +35,9 @@ import (
 var oauthStateRegexp = regexp.MustCompile(`^[a-z0-9]{15}_[a-z0-9]{26}$`)
 
 const (
-	APIErrorIDNotConnected = "not_connected"
+	APIErrorIDNotConnected     = "not_connected"
+	APIErrorIDDecryptionFailed = "decryption_failed"
+	APIErrorIDKVError          = "kv_error"
 
 	queryParamSearch    = "search"
 	queryParamProjectID = "projectID"
