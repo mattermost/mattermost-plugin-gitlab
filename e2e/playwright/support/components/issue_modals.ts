@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {expect} from '@mattermost/playwright-lib';
-import type {Locator, Page, Request} from '@playwright/test';
+import type {Locator, Page} from '@playwright/test';
 
 abstract class IssueModal {
     readonly container: Locator;
@@ -46,51 +46,8 @@ export class CreateIssueModal extends IssueModal {
         this.submitButton = this.container.getByRole('button', {name: 'Submit', exact: true});
     }
 
-    // Works around a webapp bug, to be tracked in a separate ticket: selecting a project
-    // mounts the label, assignee, and milestone pickers, and each fetches its options twice
-    // (both useEffects in issue_attribute_selector.tsx run). When a fetch resolves, the
-    // picker re-applies the selection from the render that started it (initially [] for
-    // labels and assignees), so a label or assignee picked between the two responses is
-    // cleared. Wait for all option fetches to settle. Remove once the webapp is fixed.
     async selectProject(path: string) {
-        const requested = new Set<string>();
-        let pending = 0;
-        const optionEndpoint = (request: Request) => (/\/api\/v1\/(labels|assignees|milestones)\?/).exec(request.url())?.[1];
-        const onStart = (request: Request) => {
-            const endpoint = optionEndpoint(request);
-            if (endpoint) {
-                requested.add(endpoint);
-                pending++;
-            }
-        };
-        const onEnd = (request: Request) => {
-            if (optionEndpoint(request)) {
-                pending--;
-            }
-        };
-        this.page.on('request', onStart);
-        this.page.on('requestfinished', onEnd);
-        this.page.on('requestfailed', onEnd);
-        try {
-            await this.select(this.project, path);
-
-            // Each endpoint is requested, then nothing is in flight. This holds whether a
-            // picker fetches once or twice: both fetches start in the same render, before
-            // either can finish, so pending cannot reach 0 between them.
-            await expect.poll(() => requested.size === 3 && pending === 0).toBe(true);
-
-            // requestfinished only means the response arrived; the picker applies it in a
-            // later page task. Run one page task and a frame so arrived responses are
-            // applied and rendered. The pickers' loading spinner is no signal: the two
-            // loads share one flag, and it clears after the first.
-            await this.page.evaluate(() => new Promise<void>((resolve) => {
-                setTimeout(() => requestAnimationFrame(() => resolve()), 0);
-            }));
-        } finally {
-            this.page.off('request', onStart);
-            this.page.off('requestfinished', onEnd);
-            this.page.off('requestfailed', onEnd);
-        }
+        await this.select(this.project, path);
     }
 
     async selectLabel(name: string) {
