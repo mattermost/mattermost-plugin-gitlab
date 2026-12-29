@@ -48,9 +48,14 @@ type permalinkInfo struct { // Holds the necessary metadata of a permalink
 // getPermalinkReplacements returns the permalink replacements that need to be performed
 // on a message. The returned slice is sorted by the index in ascending order.
 func (p *Plugin) getPermalinkReplacements(msg string) []replacement {
+	permalinkRegex := p.getPermalinkRegex()
+	if permalinkRegex == nil {
+		return nil
+	}
+
 	// Find the permalinks from the msg using a regex
-	matches := gitlabPermalinkRegex.FindAllStringSubmatch(msg, -1)
-	indices := gitlabPermalinkRegex.FindAllStringIndex(msg, -1)
+	matches := permalinkRegex.FindAllStringSubmatch(msg, -1)
+	indices := permalinkRegex.FindAllStringIndex(msg, -1)
 	var replacements []replacement
 	for i, m := range matches {
 		// Have a limit on the number of replacements to do
@@ -68,7 +73,7 @@ func (p *Plugin) getPermalinkReplacements(msg string) []replacement {
 			continue
 		}
 		// Populate the permalinkInfo with the extracted groups of the regex
-		for j, name := range gitlabPermalinkRegex.SubexpNames() {
+		for j, name := range permalinkRegex.SubexpNames() {
 			if j == 0 {
 				continue
 			}
@@ -107,22 +112,23 @@ func (p *Plugin) processReplacement(r replacement, glClient *gitlab.Client, wg *
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), permalinkReqTimeout)
+	defer cancel()
+
 	// Check if the project is public
 	if p.getConfiguration().EnableCodePreview == "public" {
-		repo, _, err := glClient.Projects.GetProject(projectPath, &gitlab.GetProjectOptions{})
+		repo, _, err := glClient.Projects.GetProject(projectPath, &gitlab.GetProjectOptions{}, gitlab.WithContext(ctx))
 		if err != nil {
 			p.API.LogError("Error while fetching project information", "error", err.Error())
 			return
 		}
 
-		if repo.Visibility == gitlab.PrivateVisibility {
+		if repo.Visibility != gitlab.PublicVisibility {
 			return
 		}
 	}
 
-	_, cancel := context.WithTimeout(context.Background(), permalinkReqTimeout)
-	file, _, err := glClient.RepositoryFiles.GetFile(projectPath, r.permalinkData.path, &opts)
-	defer cancel()
+	file, _, err := glClient.RepositoryFiles.GetFile(projectPath, r.permalinkData.path, &opts, gitlab.WithContext(ctx))
 	if err != nil {
 		p.API.LogDebug("Error while fetching file contents", "error", err.Error(), "path", r.permalinkData.path)
 		return
