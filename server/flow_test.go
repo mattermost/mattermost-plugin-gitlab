@@ -397,6 +397,8 @@ func setupPluginForOAuthFlowTest(t *testing.T, isSysAdmin bool) (*Plugin, *plugi
 	}).Return(&model.Post{Id: "post-id"}, nil).Maybe()
 
 	api.On("UpdatePost", mock.Anything).Return(&model.Post{Id: "post-id"}, nil).Maybe()
+	api.On("GetBundlePath").Return("..", nil).Maybe()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Maybe()
 
 	p := &Plugin{
 		configuration: &configuration{

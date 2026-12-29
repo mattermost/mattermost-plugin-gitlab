@@ -240,7 +240,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			GitlabOAuthClientSecret: "legacy-client-secret",
 		}, api)
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		baseURL := gitlabClientBaseURL(t, p.gitlabClient)
 		assert.Contains(t, baseURL, "gitlab.instance.com")
@@ -258,7 +258,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 		existingClient := gitlab.New("https://gitlab.instance.com", "", nil)
 		p.gitlabClient = existingClient
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		assert.Same(t, existingClient, p.gitlabClient)
 
@@ -284,7 +284,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 		api.On("LogWarn", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 		p := newPlugin(&configuration{DefaultInstanceName: "production"}, api)
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 		resolvedClient := p.gitlabClient
 
 		// A storage failure leaves the effective instance unknown rather than absent, so the
@@ -293,7 +293,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			Return(nil, model.NewAppError("KVGet", "kv.read.error", nil, "boom", http.StatusInternalServerError))
 		api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		p.refreshGitlabClient()
+		require.Error(t, p.refreshGitlabClient())
 
 		assert.Same(t, resolvedClient, p.gitlabClient)
 
@@ -310,7 +310,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			UsePreregisteredApplication: true,
 		}, api)
 
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		assert.Contains(t, gitlabClientBaseURL(t, p.gitlabClient), "gitlab.com")
 		api.AssertNotCalled(t, "KVGet", instanceConfigNameListKey)
@@ -336,7 +336,7 @@ func TestRefreshGitlabClient(t *testing.T) {
 			DefaultInstanceName: "production",
 			EncryptionKey:       testEncryptionKey,
 		}, api)
-		p.refreshGitlabClient()
+		require.NoError(t, p.refreshGitlabClient())
 
 		for range 3 {
 			require.NoError(t, p.isConfigured())
@@ -362,8 +362,10 @@ func TestGetEffectiveConfigAdoptsLiveResolution(t *testing.T) {
 	require.NoError(t, err)
 
 	api := &plugintest.API{}
-	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil).Once()
+	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(instanceMapJSON, nil).Once()
+	api.On("GetBundlePath").Return("..", nil).Once()
+	api.On("RegisterCommand", mock.Anything).Return(nil).Once()
 
 	p := newEffectiveConfigTestPlugin(&configuration{
 		DefaultInstanceName: "production",
@@ -374,8 +376,16 @@ func TestGetEffectiveConfigAdoptsLiveResolution(t *testing.T) {
 	require.NoError(t, p.isConfigured())
 
 	assert.Contains(t, gitlabClientBaseURL(t, p.gitlabClient), "gitlab.instance.com")
+	api.AssertNumberOfCalls(t, "RegisterCommand", 1)
+	kvCallsAfterAdoption := 0
+	for _, call := range api.Calls {
+		if call.Method == "KVGet" {
+			kvCallsAfterAdoption++
+		}
+	}
 
-	// The adopted resolution is cached, so it does not re-read the instance store.
+	// The adopted resolution is cached, so it does not re-read the instance store or re-register.
 	require.NoError(t, p.isConfigured())
-	api.AssertNumberOfCalls(t, "KVGet", 2)
+	api.AssertNumberOfCalls(t, "KVGet", kvCallsAfterAdoption)
+	api.AssertNumberOfCalls(t, "RegisterCommand", 1)
 }

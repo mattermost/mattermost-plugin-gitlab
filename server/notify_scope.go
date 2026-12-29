@@ -324,8 +324,7 @@ func (p *Plugin) publishNotifyCIVariables(ctx context.Context, info *gitlab.User
 			Protected:   protected,
 		},
 	}
-	err = p.useGitlabClient(info, func(info *gitlab.UserInfo, oauthToken *oauth2.Token) error {
-		client := p.getGitlabClient()
+	err = p.useGitlabClient(info, func(info *gitlab.UserInfo, client gitlab.Gitlab, oauthToken *oauth2.Token) error {
 		for _, variable := range variables {
 			var writeErr error
 			if project == "" {

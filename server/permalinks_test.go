@@ -494,12 +494,12 @@ func TestPermalinkRegexFollowsEffectiveInstance(t *testing.T) {
 	require.Empty(t, p.getPermalinkReplacements(first), "nothing matches before an instance is resolved")
 
 	p.setConfiguration(newConfig("https://gitlab.first.com"), nil)
-	p.refreshGitlabClient()
+	require.NoError(t, p.refreshGitlabClient())
 	require.Len(t, p.getPermalinkReplacements(first), 1)
 	require.Empty(t, p.getPermalinkReplacements(second))
 
 	p.setConfiguration(newConfig("https://gitlab.second.com"), nil)
-	p.refreshGitlabClient()
+	require.NoError(t, p.refreshGitlabClient())
 	require.Empty(t, p.getPermalinkReplacements(first))
 	require.Len(t, p.getPermalinkReplacements(second), 1)
 }

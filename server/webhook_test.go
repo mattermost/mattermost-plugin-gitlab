@@ -1072,9 +1072,9 @@ func setupMentionWebhookPlugin(t *testing.T, gitlabUsernames []string, getProjec
 			EnablePrivateRepo: true,
 			EncryptionKey:     testEncryptionKey,
 		},
-		BotUserID:    "bot-id",
-		gitlabClient: mockedClient,
+		BotUserID: "bot-id",
 	}
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 	p.WebhookHandler = webhook.NewWebhook(&gitlabRetreiver{p: p})
 
 	var mu sync.Mutex

@@ -235,7 +235,7 @@ func TestMCP_ToolsListOverServeHTTP(t *testing.T) {
 
 func TestResolveCaller_NoUserID(t *testing.T) {
 	p := &Plugin{}
-	_, _, err := p.resolveCaller(context.Background())
+	_, _, _, err := p.resolveCaller(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no Mattermost user ID")
 }

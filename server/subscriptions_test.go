@@ -430,8 +430,8 @@ func TestGetSubscribedChannelsForProject(t *testing.T) {
 				configuration: &configuration{
 					EncryptionKey: testEncryptionKey,
 				},
-				gitlabClient: mockedClient,
 			}
+			p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 			p.SetAPI(api)
 			p.client = pluginapi.NewClient(api, p.Driver)
 

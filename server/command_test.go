@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,7 +62,8 @@ type subscribeCommandTest struct {
 
 const (
 	subscribeSuccessMessage = "Successfully subscribed to group/project.\nA Webhook is needed, run ```/gitlab webhook add group/project``` to create one now."
-	testGitlabToken         = `{"access_token":"6328a1014b19f741489b48cdc4291d93aa2957b0cea67335a34dcdadaf212139","token_type":"Bearer","refresh_token":"e6453b621e8979214c9f8a1b0e1e39723df8af11cef5e0d613a2cb2e39bdfeb7","expiry":"3022-10-23T15:14:43.623638795-05:00"}`
+	testGitlabInstanceURL   = "https://gitlab.example.com"
+	testGitlabToken         = `{"access_token":"6328a1014b19f741489b48cdc4291d93aa2957b0cea67335a34dcdadaf212139","token_type":"Bearer","refresh_token":"e6453b621e8979214c9f8a1b0e1e39723df8af11cef5e0d613a2cb2e39bdfeb7","expiry":"3022-10-23T15:14:43.623638795-05:00","instance_url":"https://gitlab.example.com"}`
 	testEncryptionKey       = `shD-LC2DElnQzUO50cbvlOvjsNnzfEbk`
 )
 
@@ -585,11 +587,11 @@ func TestListWebhookCommand(t *testing.T) {
 			case "project":
 				mockedClient.EXPECT().GetProjectHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, nil)
 				mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "project", false, nil)
-				p.gitlabClient = mockedClient
+				p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 			case "group":
 				mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(test.webhookInfo, nil)
 				mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
-				p.gitlabClient = mockedClient
+				p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 			}
 
 			got := p.webhookCommand(context.Background(), test.parameters, &gitlab.UserInfo{}, true)
@@ -604,7 +606,7 @@ func TestListWebhookCommandNamespaceNotAllowed(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("other-group", "project", false, nil)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	encryptedToken, _ := encrypt([]byte(testEncryptionKey), testGitlabToken)
 
@@ -701,7 +703,7 @@ func getTestPlugin(t *testing.T, mockCtrl *gomock.Controller, test subscribeComm
 		}
 	}
 
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = &test.mattermostURL
@@ -927,7 +929,7 @@ func TestAddWebhookCommand(t *testing.T) {
 						return test.webhook, nil
 					})
 			}
-			p.gitlabClient = mockedClient
+			p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 			p.client = newAddWebhookTestClient(p, test.siteURL)
 
@@ -977,7 +979,7 @@ func TestAddWebhookCommandCustomURLRequiresToken(t *testing.T) {
 			p := new(Plugin)
 
 			mockCtrl := gomock.NewController(t)
-			p.gitlabClient = mocks.NewMockGitlab(mockCtrl)
+			p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mocks.NewMockGitlab(mockCtrl), false)
 			p.client = newAddWebhookTestClient(p, "https://example.com")
 
 			got := p.webhookCommand(context.Background(), test.parameters, &gitlab.UserInfo{}, true)
@@ -1012,7 +1014,7 @@ func TestAddWebhookCommandNamespaceNotAllowed(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("other-group", "project", false, nil)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = new("https://example.com")
@@ -1044,7 +1046,7 @@ func TestAddWebhookCommandForbidden(t *testing.T) {
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "project", false, nil)
 	mockedClient.EXPECT().GetProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&gitLabAPI.Project{ID: 4}, nil)
 	mockedClient.EXPECT().NewProjectHook(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, gitlab.ErrForbidden)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	conf := &model.Config{}
 	conf.ServiceSettings.SiteURL = new("https://example.com")
@@ -1073,7 +1075,7 @@ func TestListWebhookCommandForbidden(t *testing.T) {
 	mockedClient := mocks.NewMockGitlab(mockCtrl)
 	mockedClient.EXPECT().ResolveNamespaceAndProject(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return("group", "", false, nil)
 	mockedClient.EXPECT().GetGroupHooks(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, gitlab.ErrForbidden)
-	p.gitlabClient = mockedClient
+	p.setEffective(&effectiveConfig{GitlabURL: testGitlabInstanceURL}, mockedClient, false)
 
 	encryptedToken, _ := encrypt([]byte(testEncryptionKey), testGitlabToken)
 
@@ -1117,6 +1119,7 @@ func setupInstanceCommandTest(t *testing.T, instanceList []string, instanceConfi
 	api := &plugintest.API{}
 	api.On("KVGet", instanceConfigNameListKey).Return(instanceListJSON, nil)
 	api.On("KVGet", instanceConfigMapKey).Return(instanceConfigJSON, nil)
+	api.On("KVGet", tokenHostBindingMigratedKey).Return([]byte(tokenHostBindingLocked), nil).Maybe()
 	api.On("KVSetWithOptions", mock.AnythingOfType("string"), mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil)
 	api.On("SavePluginConfig", mock.Anything).Return(nil)
 	api.On("LogError", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -1153,6 +1156,7 @@ func TestAdminProtectedCommands(t *testing.T) {
 		}{
 			{"list", []string{"list"}},
 			{"install", []string{"install"}},
+			{"edit", []string{"edit", "test-instance"}},
 			{"uninstall", []string{"uninstall", "test-instance"}},
 			{"set-default", []string{"set-default", "test-instance"}},
 		}
@@ -1277,6 +1281,134 @@ func TestInstanceCommands(t *testing.T) {
 			_, _ = p.handleUnInstallInstance(args, []string{})
 			assert.Contains(t, *msg, "Please specify the instance name.")
 		})
+		t.Run("clears DefaultInstanceName when last default instance is uninstalled", func(t *testing.T) {
+			instanceList := []string{"production"}
+			config := map[string]InstanceConfiguration{"production": {GitlabURL: "https://gitlab.example.com"}}
+			p, msg, api := setupInstanceCommandTest(t, instanceList, config)
+			p.configuration.DefaultInstanceName = "production"
+
+			var savedConfig map[string]any
+			api.ExpectedCalls = slices.DeleteFunc(api.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "SavePluginConfig" })
+			api.On("SavePluginConfig", mock.MatchedBy(func(m map[string]any) bool {
+				savedConfig = m
+				return true
+			})).Return(nil).Once()
+
+			_, _ = p.handleUnInstallInstance(args, []string{"production"})
+			assert.Equal(t, "Instance 'production' has been uninstalled. No instances remain.", *msg)
+			require.NotNil(t, savedConfig)
+			assert.Equal(t, "", savedConfig["defaultinstancename"])
+		})
+		t.Run("reassigns DefaultInstanceName to next available instance when default is uninstalled", func(t *testing.T) {
+			instanceList := []string{"production", "staging"}
+			config := map[string]InstanceConfiguration{
+				"production": {GitlabURL: "https://gitlab.example.com"},
+				"staging":    {GitlabURL: "https://staging.gitlab.example.com"},
+			}
+			p, msg, api := setupInstanceCommandTest(t, instanceList, config)
+			p.configuration.DefaultInstanceName = "production"
+
+			var savedConfig map[string]any
+			api.ExpectedCalls = slices.DeleteFunc(api.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "SavePluginConfig" })
+			api.On("SavePluginConfig", mock.MatchedBy(func(m map[string]any) bool {
+				savedConfig = m
+				return true
+			})).Return(nil).Once()
+
+			_, _ = p.handleUnInstallInstance(args, []string{"production"})
+			assert.Equal(t, "Instance 'production' has been uninstalled. 'staging' is now the default instance.", *msg)
+			require.NotNil(t, savedConfig)
+			assert.Equal(t, "staging", savedConfig["defaultinstancename"])
+		})
+		t.Run("leaves DefaultInstanceName unchanged when non-default instance is uninstalled", func(t *testing.T) {
+			instanceList := []string{"production", "staging"}
+			config := map[string]InstanceConfiguration{
+				"production": {GitlabURL: "https://gitlab.example.com"},
+				"staging":    {GitlabURL: "https://staging.gitlab.example.com"},
+			}
+			p, msg, api := setupInstanceCommandTest(t, instanceList, config)
+			p.configuration.DefaultInstanceName = "production"
+
+			_, _ = p.handleUnInstallInstance(args, []string{"staging"})
+			assert.Equal(t, "Instance 'staging' has been uninstalled.", *msg)
+			api.AssertNotCalled(t, "SavePluginConfig", mock.Anything)
+		})
+		t.Run("leaves KV intact when updating DefaultInstanceName fails so retry can succeed", func(t *testing.T) {
+			instanceList := []string{"production"}
+			config := map[string]InstanceConfiguration{"production": {GitlabURL: "https://gitlab.example.com"}}
+			p, msg, api := setupInstanceCommandTest(t, instanceList, config)
+			p.configuration.DefaultInstanceName = "production"
+
+			api.ExpectedCalls = slices.DeleteFunc(api.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "SavePluginConfig" })
+			api.On("SavePluginConfig", mock.Anything).Return(model.NewAppError("SavePluginConfig", "err", nil, "", 500)).Once()
+
+			_, _ = p.handleUnInstallInstance(args, []string{"production"})
+			assert.Contains(t, *msg, "failed to update default instance")
+			assert.Equal(t, "production", p.configuration.DefaultInstanceName)
+			api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
+		})
+		t.Run("recovers on retry when instanceConfigNameListKey save fails after map removal", func(t *testing.T) {
+			instanceList := []string{"production", "staging"}
+			// Simulate retry where production was already deleted from map, but still in name list.
+			configAfterPartialFailure := map[string]InstanceConfiguration{
+				"staging": {GitlabURL: "https://staging.gitlab.example.com"},
+			}
+			p, msg, api := setupInstanceCommandTest(t, instanceList, configAfterPartialFailure)
+
+			var savedList []string
+			api.ExpectedCalls = slices.DeleteFunc(api.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "KVSetWithOptions" })
+			api.On("KVSetWithOptions", instanceConfigMapKey, mock.Anything, mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+			api.On("KVSetWithOptions", instanceConfigNameListKey, mock.MatchedBy(func(raw []byte) bool {
+				return json.Unmarshal(raw, &savedList) == nil
+			}), mock.AnythingOfType("model.PluginKVSetOptions")).Return(true, nil).Once()
+
+			_, _ = p.handleUnInstallInstance(args, []string{"production"})
+			assert.Contains(t, *msg, "Instance 'production' has been uninstalled.")
+			assert.Equal(t, []string{"staging"}, savedList)
+		})
+	})
+
+	t.Run("edit", func(t *testing.T) {
+		t.Run("no parameters", func(t *testing.T) {
+			p, msg, _ := setupInstanceCommandTest(t, nil, nil)
+			_, _ = p.handleEditInstance(args, []string{})
+			assert.Contains(t, *msg, "Please specify the instance name.")
+		})
+		t.Run("non-existent instance", func(t *testing.T) {
+			p, msg, _ := setupInstanceCommandTest(t, []string{"production"}, map[string]InstanceConfiguration{
+				"production": {GitlabURL: "https://gitlab.example.com"},
+			})
+			_, _ = p.handleEditInstance(args, []string{"staging"})
+			assert.Contains(t, *msg, "does not exist")
+		})
+		t.Run("opens interactive dialog pre-populated without leaking secret", func(t *testing.T) {
+			clientID := strings.Repeat("a", 64)
+			clientSecret := strings.Repeat("b", 64)
+			p, _, api := setupInstanceCommandTest(t, []string{"production"}, map[string]InstanceConfiguration{
+				"production": {
+					GitlabURL:               "https://gitlab.example.com",
+					GitlabOAuthClientID:     clientID,
+					GitlabOAuthClientSecret: clientSecret,
+				},
+			})
+
+			var capturedDialog model.OpenDialogRequest
+			api.On("OpenInteractiveDialog", mock.MatchedBy(func(req model.OpenDialogRequest) bool {
+				capturedDialog = req
+				return true
+			})).Return(nil).Once()
+
+			_, err := p.handleEditInstance(&model.CommandArgs{UserId: "user_id", ChannelId: "channel_id", TriggerId: "trigger-1"}, []string{"production"})
+			require.Nil(t, err)
+			assert.Equal(t, "trigger-1", capturedDialog.TriggerId)
+			assert.LessOrEqual(t, len(capturedDialog.Dialog.Title), 24)
+			assert.Equal(t, "production", capturedDialog.Dialog.State)
+			require.Len(t, capturedDialog.Dialog.Elements, 3)
+			assert.Equal(t, "https://gitlab.example.com", capturedDialog.Dialog.Elements[0].Default)
+			assert.Equal(t, clientID, capturedDialog.Dialog.Elements[1].Default)
+			assert.Equal(t, "", capturedDialog.Dialog.Elements[2].Default)
+			assert.True(t, capturedDialog.Dialog.Elements[2].Optional)
+		})
 	})
 
 	t.Run("connect", func(t *testing.T) {
@@ -1376,7 +1508,7 @@ func TestRefreshEffectiveInstanceReRegistersCommand(t *testing.T) {
 		p.SetAPI(api)
 		p.client = pluginapi.NewClient(api, p.Driver)
 
-		p.refreshLocalEffectiveInstance()
+		require.NoError(t, p.refreshLocalEffectiveInstance())
 
 		require.NotNil(t, registered)
 
