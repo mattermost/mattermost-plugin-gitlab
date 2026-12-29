@@ -1198,13 +1198,51 @@ func (p *Plugin) validateSubscriptionLabels(ctx context.Context, gitlabClient gi
 			for _, l := range glLabels {
 				existingLabels = append(existingLabels, l.Name)
 			}
-		} else {
-			groupLabels, fetchErr := gitlabClient.GetGroupLabels(ctx, info, fullPath, token)
+			return nil
+		}
+
+		loadedAll := false
+		for _, label := range labels {
+			if slices.Contains(existingLabels, label) {
+				continue
+			}
+			if loadedAll {
+				break
+			}
+			// Replace literal quotes so GitLab's search parser doesn't treat them as phrase syntax
+			// (which collapses consecutive spaces and misses labels containing both quotes and spaces).
+			search := strings.TrimSpace(strings.ReplaceAll(label, `"`, " "))
+			groupLabels, fetchErr := gitlabClient.GetGroupLabels(ctx, info, fullPath, search, token)
 			if fetchErr != nil {
 				return fetchErr
 			}
+			if search == "" {
+				loadedAll = true
+			}
+			found := false
 			for _, l := range groupLabels {
 				existingLabels = append(existingLabels, l.Name)
+				if l.Name == label {
+					found = true
+				}
+			}
+			if !found && !loadedAll {
+				// GitLab's label search is fuzzy (it squishes whitespace and drops terms shorter than 3 chars),
+				// so fall back once to an unfiltered fetch before reporting a label as missing.
+				allLabels, fetchErr := gitlabClient.GetGroupLabels(ctx, info, fullPath, "", token)
+				if fetchErr != nil {
+					return fetchErr
+				}
+				loadedAll = true
+				for _, l := range allLabels {
+					existingLabels = append(existingLabels, l.Name)
+					if l.Name == label {
+						found = true
+					}
+				}
+			}
+			if !found {
+				break
 			}
 		}
 		return nil
