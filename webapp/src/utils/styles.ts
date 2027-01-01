@@ -1,9 +1,11 @@
 // Copyright (c) 2019-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {Theme} from 'mattermost-redux/selectors/entities/preferences';
 import {changeOpacity} from 'mattermost-redux/utils/theme_utils';
+import {GroupBase, StylesConfig} from 'react-select';
 
-export const getStyleForReactSelect = (theme) => {
+export function getStyleForReactSelect<Option, IsMulti extends boolean = false, Group extends GroupBase<Option> = GroupBase<Option>>(theme?: Theme | null): StylesConfig<Option, IsMulti, Group> {
     if (!theme) {
         return {};
     }
@@ -99,4 +101,4 @@ export const getStyleForReactSelect = (theme) => {
             display: 'none',
         }),
     };
-};
+}
